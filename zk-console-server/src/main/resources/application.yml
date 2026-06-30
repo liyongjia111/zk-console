@@ -1,0 +1,12 @@
+server:
+  port: 2188
+
+spring:
+  application:
+    name: zk-console-server
+
+# ZooKeeper 默认连接配置（可选，前端传参覆盖）
+zookeeper:
+  default:
+    session-timeout-ms: 60000
+    connection-timeout-ms: 15000
