@@ -11,12 +11,25 @@
     <baseDirectory>zk-console</baseDirectory>
 
     <fileSets>
-        <!-- 启动脚本 -->
+        <!-- 启动脚本 (Linux/macOS) -->
         <fileSet>
             <directory>${project.basedir}/src/assembly/scripts</directory>
             <outputDirectory>/</outputDirectory>
+            <includes>
+                <include>start.sh</include>
+            </includes>
             <fileMode>0755</fileMode>
             <filtered>true</filtered>
+            <lineEnding>unix</lineEnding>
+        </fileSet>
+        <!-- 启动脚本 (Windows) - 已通过 antrun 预处理为 CRLF+GBK -->
+        <fileSet>
+            <directory>${project.build.directory}/scripts</directory>
+            <outputDirectory>/</outputDirectory>
+            <includes>
+                <include>start.bat</include>
+            </includes>
+            <fileMode>0644</fileMode>
         </fileSet>
         <!-- 应用 jar -->
         <fileSet>

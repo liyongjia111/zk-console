@@ -26,19 +26,34 @@ public class ZkNodeService {
                     .withZone(ZoneId.systemDefault());
 
     /**
-     * 获取子节点列表
+     * 获取子节点列表（支持分页）
      *
      * @param curator   CuratorFramework 实例
      * @param path      父节点路径，默认 "/"
      * @param recursive 是否递归获取所有子节点
+     * @param offset    分页偏移（从 0 开始，-1 表示不分页）
+     * @param limit     每页大小（-1 表示不分页）
      * @return 子节点结果
      */
-    public ChildrenResult getChildren(CuratorFramework curator, String path, boolean recursive) throws Exception {
+    public ChildrenResult getChildren(CuratorFramework curator, String path, boolean recursive,
+                                       int offset, int limit) throws Exception {
         List<String> childNames = curator.getChildren().forPath(path);
+        // 按名称排序保证分页稳定
+        childNames.sort(String::compareTo);
+        int total = childNames.size();
 
+        // 分页截取
+        int effectiveOffset = offset >= 0 ? offset : 0;
+        int effectiveLimit = limit > 0 ? limit : total;
+        int fromIndex = Math.min(effectiveOffset, total);
+        int toIndex = Math.min(effectiveOffset + effectiveLimit, total);
+        List<String> pageNames = childNames.subList(fromIndex, toIndex);
+
+        // 构建当前页节点（仅对当前页做 checkExists，避免 O(n) ZK 调用）
         List<ZkNodeVO> nodes = new ArrayList<>();
-        for (String name : childNames) {
+        for (String name : pageNames) {
             String childPath = path.endsWith("/") ? path + name : path + "/" + name;
+            // 轻量检查：仅获取 numChildren 用于展开箭头显示
             Stat stat = curator.checkExists().forPath(childPath);
             boolean hasChildren = stat != null && stat.getNumChildren() > 0;
 
@@ -46,20 +61,21 @@ public class ZkNodeService {
                     .name(name)
                     .path(childPath)
                     .hasChildren(hasChildren)
-                    .stat(stat != null ? toNodeStatVO(stat) : null)
+                    .stat(null) // stat 详情懒加载（选中节点时再取）
                     .build();
-
             nodes.add(node);
         }
 
         if (recursive) {
-            // 递归获取更深层子节点
             nodes = expandRecursive(curator, nodes);
         }
 
         return ChildrenResult.builder()
                 .path(path)
                 .nodes(nodes)
+                .total(total)
+                .offset(effectiveOffset)
+                .limit(effectiveLimit)
                 .build();
     }
 

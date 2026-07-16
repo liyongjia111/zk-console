@@ -9,15 +9,17 @@ import type {
   UpdateNodeDataRequest,
 } from '@/types';
 
-/** 获取子节点列表 */
+/** 获取子节点列表（支持分页） */
 export async function getChildren(
   connectionId: string,
   path: string = '/',
   recursive: boolean = false,
+  offset: number = -1,
+  limit: number = -1,
 ): Promise<NodeListResponse> {
   const { data } = await apiClient.get<ApiResponse<NodeListResponse>>(
     `/connections/${connectionId}/nodes`,
-    { params: { path, recursive } },
+    { params: { path, recursive, offset, limit } },
   );
   return data.data;
 }

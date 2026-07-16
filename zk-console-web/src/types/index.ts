@@ -39,6 +39,12 @@ export interface ZkTreeNode {
   children?: ZkTreeNode[];
   expanded?: boolean;
   loading?: boolean;
+  /** 分页：子节点总数 */
+  childrenTotal?: number;
+  /** 分页：当前已加载偏移 */
+  childrenOffset?: number;
+  /** 分页：是否有更多子节点待加载 */
+  hasMoreChildren?: boolean;
 }
 
 /** 节点数据 */
@@ -87,6 +93,12 @@ export type ConnectionListResponse = CreateConnectionResponse[];
 export interface NodeListResponse {
   path: string;
   nodes: ZkTreeNode[];
+  /** 子节点总数（用于分页） */
+  total: number;
+  /** 当前页偏移 */
+  offset: number;
+  /** 每页大小 */
+  limit: number;
 }
 
 /** 节点数据响应（解包后） */

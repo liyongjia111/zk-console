@@ -43,6 +43,9 @@ zk-console-web/dist/
 # Project build
 zk-console-server/target/
 
+# Windows JDK 缓存（构建时自动下载，不提交）
+zk-console-server/src/assembly/windows-jdk-cache/
+
 # Logs
 logs/
 

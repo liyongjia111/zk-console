@@ -80,11 +80,86 @@ export function useZkTree() {
     await treeStore.loadChildren(connId, node);
   }
 
+  /** 加载更多子节点（分页滚动） */
+  async function loadMoreChildren(node: ZkTreeNode): Promise<void> {
+    const connId = ensureConnId();
+    if (!connId) return;
+    await treeStore.loadMoreChildren(connId, node);
+  }
+
   /** 选中节点 */
   async function selectNode(node: ZkTreeNode): Promise<void> {
     const connId = ensureConnId();
     if (!connId) return;
     await treeStore.selectNode(connId, node);
+  }
+
+  /** 在树中定位当前选中节点（展开路径 + 分页加载 + 滚动到视窗中央） */
+  async function locateInTree(): Promise<void> {
+    const connId = ensureConnId();
+    if (!connId) return;
+    const tree = treeStore.getTree(connId);
+    const path = tree.selectedNode?.path;
+    if (!path) return;
+
+    await treeStore.locateInTree(connId);
+
+    // 从 store 中找父节点和目标在 children 中的索引
+    const parts = path.split('/').filter(Boolean);
+    const parentPath = '/' + parts.slice(0, -1).join('/');
+    const parentNode = parentPath === '/'
+      ? null
+      : (() => { for (const r of tree.rootNodes) { const f = findNodeInTree(r, parentPath); if (f) return f; } return null; })();
+    const targetIndex = parentNode?.children
+      ? parentNode.children.findIndex((n) => n.path === path)
+      : tree.rootNodes.findIndex((n) => n.path === path);
+
+    const ROW_HEIGHT = 26;
+    const selector = `.tree-item__name[title="${path.replace(/"/g, '\\"')}"]`;
+
+    // 1) 如果目标在虚拟滚动容器中，先滚到对应位置让虚拟渲染出该行
+    if (targetIndex >= 0 && parentNode) {
+      // 找到父节点对应的 DOM，然后找其虚拟容器
+      const parentSelector = `.tree-item__name[title="${parentPath.replace(/"/g, '\\"')}"]`;
+      const parentEl = document.querySelector(parentSelector);
+      const parentTreeItem = parentEl?.closest('.tree-item');
+      const virtualContainer = parentTreeItem?.parentElement?.querySelector('.tree-item__virtual-container') as HTMLElement | null;
+
+      if (virtualContainer) {
+        const containerHeight = virtualContainer.clientHeight;
+        // 将目标索引位置滚到容器中央
+        virtualContainer.scrollTop = Math.max(0, targetIndex * ROW_HEIGHT - containerHeight / 2 + ROW_HEIGHT / 2);
+        // 等虚拟滚动渲染
+        await new Promise((r) => requestAnimationFrame(r));
+        await new Promise((r) => requestAnimationFrame(r));
+      }
+    }
+
+    // 2) 从 DOM 精确定位并居中
+    const el = document.querySelector(selector);
+    const treeItem = el?.closest('.tree-item') as HTMLElement | null;
+    if (!treeItem) return;
+
+    const treeContent = treeItem.closest('.tree-panel__content') as HTMLElement | null;
+    if (treeContent) {
+      const tcRect = treeContent.getBoundingClientRect();
+      const itemRect = treeItem.getBoundingClientRect();
+      const itemCenter = (itemRect.top + itemRect.bottom) / 2;
+      const tcCenter = (tcRect.top + tcRect.bottom) / 2;
+      treeContent.scrollBy({ top: itemCenter - tcCenter, behavior: 'smooth' });
+    }
+  }
+
+  /** 递归在树中查找节点 */
+  function findNodeInTree(root: ZkTreeNode, targetPath: string): ZkTreeNode | null {
+    if (root.path === targetPath) return root;
+    if (root.children) {
+      for (const child of root.children) {
+        const found = findNodeInTree(child, targetPath);
+        if (found) return found;
+      }
+    }
+    return null;
   }
 
   /** 获取面包屑路径 */
@@ -151,7 +226,9 @@ export function useZkTree() {
     // 操作
     loadRoot,
     expandNode,
+    loadMoreChildren,
     selectNode,
+    locateInTree,
     getPathSegments,
     refreshNode,
     refreshNodeData,

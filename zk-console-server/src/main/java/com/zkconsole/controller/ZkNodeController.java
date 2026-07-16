@@ -22,16 +22,18 @@ public class ZkNodeController {
     }
 
     /**
-     * 获取子节点列表
+     * 获取子节点列表（支持分页）
      */
     @GetMapping
     public ApiResponse<ChildrenResult> getChildren(
             @PathVariable String connectionId,
             @RequestParam(defaultValue = "/") String path,
-            @RequestParam(defaultValue = "false") boolean recursive) throws Exception {
+            @RequestParam(defaultValue = "false") boolean recursive,
+            @RequestParam(defaultValue = "-1") int offset,
+            @RequestParam(defaultValue = "-1") int limit) throws Exception {
 
         CuratorFramework curator = zkConnectionService.getConnection(connectionId);
-        ChildrenResult result = zkNodeService.getChildren(curator, path, recursive);
+        ChildrenResult result = zkNodeService.getChildren(curator, path, recursive, offset, limit);
         return ApiResponse.success(result);
     }
 

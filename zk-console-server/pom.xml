@@ -18,9 +18,12 @@
     <description>ZooKeeper Management Console Backend</description>
 
     <properties>
-        <java.version>17</java.version>
+        <java.version>25</java.version>
         <curator.version>5.6.0</curator.version>
         <lombok.version>1.18.46</lombok.version>
+        <!-- 默认构建 Mac/Linux，-Pwindows 切换为 Windows -->
+        <jlink.skip>false</jlink.skip>
+        <windows.skip>true</windows.skip>
     </properties>
 
     <dependencies>
@@ -123,17 +126,56 @@
                 </configuration>
             </plugin>
 
-            <!-- jlink 生成定制 JRE（无 Java 环境部署） -->
+            <!-- 预处理 start.bat：UTF-8→GBK，LF→CRLF（Windows CMD 兼容） -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>3.1.0</version>
+                <executions>
+                    <!-- 清理旧 runtime（默认构建时 jlink 需要空目录） -->
+                    <execution>
+                        <id>clean-runtime</id>
+                        <phase>prepare-package</phase>
+                        <goals><goal>run</goal></goals>
+                        <configuration>
+                            <skip>${jlink.skip}</skip>
+                            <target>
+                                <delete dir="${project.build.directory}/runtime" quiet="true"/>
+                            </target>
+                        </configuration>
+                    </execution>
+                    <!-- 转换 start.bat 编码和换行符 -->
+                    <execution>
+                        <id>convert-start-bat-for-windows</id>
+                        <phase>prepare-package</phase>
+                        <goals><goal>run</goal></goals>
+                        <configuration>
+                            <target>
+                                <mkdir dir="${project.build.directory}/scripts"/>
+                                <copy file="${project.basedir}/src/assembly/scripts/start.bat"
+                                      tofile="${project.build.directory}/scripts/start.bat"
+                                      encoding="UTF-8"
+                                      outputencoding="GBK"/>
+                                <fixcrlf file="${project.build.directory}/scripts/start.bat" eol="crlf"/>
+                            </target>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <!-- JRE 生成: 默认 Mac jlink, -Pwindows 则交叉构建 -->
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
                 <artifactId>exec-maven-plugin</artifactId>
                 <version>3.1.0</version>
                 <executions>
+                    <!-- 默认: Mac jlink 生成 Mac/Linux JRE -->
                     <execution>
                         <id>jlink-runtime</id>
                         <phase>package</phase>
                         <goals><goal>exec</goal></goals>
                         <configuration>
+                            <skip>${jlink.skip}</skip>
                             <executable>jlink</executable>
                             <arguments>
                                 <argument>--add-modules</argument>
@@ -144,6 +186,19 @@
                                 <argument>--no-man-pages</argument>
                                 <argument>--strip-debug</argument>
                                 <argument>--compress=2</argument>
+                            </arguments>
+                        </configuration>
+                    </execution>
+                    <!-- Windows profile: 交叉构建 Windows JRE -->
+                    <execution>
+                        <id>build-windows-runtime</id>
+                        <phase>prepare-package</phase>
+                        <goals><goal>exec</goal></goals>
+                        <configuration>
+                            <skip>${windows.skip}</skip>
+                            <executable>bash</executable>
+                            <arguments>
+                                <argument>${project.basedir}/../build-windows.sh</argument>
                             </arguments>
                         </configuration>
                     </execution>
@@ -174,4 +229,14 @@
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <profile>
+            <id>windows</id>
+            <properties>
+                <jlink.skip>true</jlink.skip>
+                <windows.skip>false</windows.skip>
+            </properties>
+        </profile>
+    </profiles>
 </project>

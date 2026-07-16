@@ -119,11 +119,14 @@ export const useZkTreeStore = defineStore('zkTree', () => {
     }
   }
 
-  /** 懒加载子节点 */
+  /** 虚拟滚动阈值：超过此数量的子节点启用分页加载 */
+  const VIRTUAL_PAGE_SIZE = 200;
+
+  /** 懒加载子节点（首次展开，加载第一页） */
   async function loadChildren(connId: string, node: ZkTreeNode): Promise<void> {
     node.loading = true;
     try {
-      const res = await zkApi.getChildren(connId, node.path, false);
+      const res = await zkApi.getChildren(connId, node.path, false, 0, VIRTUAL_PAGE_SIZE);
       node.children = res.nodes
         .map((n) => ({
           ...n,
@@ -132,7 +135,32 @@ export const useZkTreeStore = defineStore('zkTree', () => {
           children: [],
         }))
         .sort((a, b) => a.name.localeCompare(b.name));
+      // 分页状态
+      node.childrenTotal = res.total;
+      node.childrenOffset = res.nodes.length;
+      node.hasMoreChildren = res.total > res.nodes.length;
       node.expanded = true;
+    } finally {
+      node.loading = false;
+    }
+  }
+
+  /** 加载更多子节点（滚动触发） */
+  async function loadMoreChildren(connId: string, node: ZkTreeNode): Promise<void> {
+    if (!node.hasMoreChildren || node.loading) return;
+    node.loading = true;
+    try {
+      const offset = node.childrenOffset ?? 0;
+      const res = await zkApi.getChildren(connId, node.path, false, offset, VIRTUAL_PAGE_SIZE);
+      const newNodes = res.nodes.map((n) => ({
+        ...n,
+        expanded: false,
+        loading: false,
+        children: [],
+      }));
+      node.children = [...(node.children || []), ...newNodes];
+      node.childrenOffset = offset + res.nodes.length;
+      node.hasMoreChildren = (node.childrenOffset ?? 0) < res.total;
     } finally {
       node.loading = false;
     }
@@ -161,7 +189,16 @@ export const useZkTreeStore = defineStore('zkTree', () => {
     }
   }
 
-  /** 展开树的父节点链到指定路径 */
+  /** 在左侧树中定位当前选中节点（展开路径 + 确保目标节点已分页加载） */
+  async function locateInTree(connId: string): Promise<void> {
+    const tree = getTree(connId);
+    const node = tree.selectedNode;
+    if (!node) return;
+    await expandToPath(connId, node.path);
+    // expandToPath 内部已处理分页加载，确保目标节点在 children 中
+  }
+
+  /** 展开树的父节点链到指定路径（含分页自动加载） */
   async function expandToPath(connId: string, targetPath: string): Promise<void> {
     if (targetPath === '/') return;
     const parts = targetPath.split('/').filter(Boolean);
@@ -180,20 +217,30 @@ export const useZkTreeStore = defineStore('zkTree', () => {
         // 可能未加载，先加载父节点的 children
         const parentPath = accumulatedPath.substring(0, accumulatedPath.lastIndexOf('/')) || '/';
         if (parentPath === '/') {
-          // 父节点是根，确保 rootNodes 已加载
           if (tree.rootNodes.length === 0) {
             await loadRootNodes(connId);
             currentNodes = tree.rootNodes;
           }
         } else {
-          // 找到父节点并加载它的 children
           const parentNode = findNodeByPath(tree.rootNodes, parentPath);
           if (parentNode) {
-            await loadChildren(connId, parentNode);
+            // 如果父节点有分页且目标可能不在首屏，逐页加载直到找到
+            if (parentNode.hasMoreChildren) {
+              while (parentNode.hasMoreChildren) {
+                const existing = (parentNode.children || []).find((n) => n.path === accumulatedPath);
+                if (existing) { found = existing; break; }
+                await loadMoreChildren(connId, parentNode);
+              }
+            }
+            if (!found) {
+              await loadChildren(connId, parentNode);
+            }
             currentNodes = parentNode.children || [];
           }
         }
-        found = currentNodes.find((n) => n.path === accumulatedPath);
+        if (!found) {
+          found = currentNodes.find((n) => n.path === accumulatedPath);
+        }
         if (!found) break; // 路径不存在
       }
 
@@ -322,8 +369,10 @@ export const useZkTreeStore = defineStore('zkTree', () => {
     getTree,
     loadRootNodes,
     loadChildren,
+    loadMoreChildren,
     toggleNode,
     selectNode,
+    locateInTree,
     getPathSegments,
     refreshNode,
     refreshNodeData,

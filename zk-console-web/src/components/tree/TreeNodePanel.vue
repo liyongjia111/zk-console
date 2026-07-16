@@ -8,9 +8,21 @@ import type { ZkTreeNode, ContextMenuPosition, ContextMenuItem } from '@/types';
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { searchNodes } from '@/api/zkNode';
 
-const { rootNodes, treeLoading, selectedNode, isEditing, recentNodes, loadRoot, selectNode, refreshNode, getPathSegments } =
+const { rootNodes, treeLoading, selectedNode, isEditing, recentNodes, loadRoot, selectNode, refreshNode, getPathSegments, locateInTree } =
   useZkTree();
 const connStore = useConnectionStore();
+
+/** 刷新当前连接（重新连接） */
+const reconnecting = ref(false);
+async function handleReconnect(): Promise<void> {
+  if (!connStore.activeConnId) return;
+  reconnecting.value = true;
+  try {
+    await connStore.reconnect(connStore.activeConnId);
+  } finally {
+    reconnecting.value = false;
+  }
+}
 
 /** 搜索状态 */
 const searchQuery = ref('');
@@ -47,19 +59,21 @@ function onSearchInput(): void {
   }, 300);
 }
 
-/** 点击搜索结果 → 跳转 */
-function handleSearchResultClick(item: { name: string; path: string }): void {
+/** 点击搜索结果 → 展示详情 + 左侧树定位 */
+async function handleSearchResultClick(item: { name: string; path: string }): Promise<void> {
   showSearchResults.value = false;
   searchQuery.value = '';
   if (isEditing.value && selectedNode.value?.path !== item.path) {
     if (!confirm('正在修改内容，确认丢弃修改并切换到该节点？')) return;
   }
-  selectNode({
+  await selectNode({
     name: item.name,
     path: item.path,
     hasChildren: false,
     stat: null as never,
   } as ZkTreeNode);
+  // 在左侧树中展开路径并滚动到对应节点
+  await locateInTree();
 }
 
 /** 搜索框失焦延迟关闭下拉 */
@@ -231,6 +245,22 @@ defineExpose({
       <div class="tree-panel__recent-wrap">
         <button
           class="tree-panel__recent-btn"
+          data-tooltip="刷新连接"
+          :disabled="reconnecting"
+          @click.stop="handleReconnect"
+        >
+          <svg
+            width="14" height="14" viewBox="0 0 24 24"
+            fill="none" stroke="currentColor" stroke-width="2"
+            :class="{ 'tree-panel__spin-icon': reconnecting }"
+          >
+            <polyline points="23 4 23 10 17 10" />
+            <polyline points="1 20 1 14 7 14" />
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+          </svg>
+        </button>
+        <button
+          class="tree-panel__recent-btn"
           data-tooltip="最近访问"
           @click.stop="showRecentList = !showRecentList"
         >
@@ -320,6 +350,9 @@ defineExpose({
 }
 
 .tree-panel__path {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--border-default);
   background: var(--bg-surface);
@@ -329,6 +362,7 @@ defineExpose({
 .breadcrumb {
   display: flex;
   align-items: center;
+  flex: 1;
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   color: var(--text-secondary);
@@ -480,6 +514,9 @@ defineExpose({
 .tree-panel__recent-wrap {
   position: relative;
   flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .tree-panel__recent-btn {
@@ -499,6 +536,19 @@ defineExpose({
 .tree-panel__recent-btn:hover {
   color: var(--accent-primary);
   background: var(--bg-hover);
+}
+
+.tree-panel__recent-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.tree-panel__spin-icon {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
 }
 
 .recent-dropdown {
