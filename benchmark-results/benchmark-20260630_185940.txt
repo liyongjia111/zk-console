@@ -1,0 +1,60 @@
+==========================================
+  ZK Console API 性能基准测试
+  时间: 2026-06-30 18:59:40
+  服务: http://localhost:2188/api
+  ZK:   localhost:2181
+==========================================
+
+[0;32m[INFO][0m  连接到 ZK...
+[0;32m[INFO][0m  连接 ID: 98373b5f...
+
+>>> 测试 1: 根路径 /
+----------------------------------------
+  GET / (根节点)                   | 平均:    229ms | 最佳:    172ms | 响应大小:     871B
+
+>>> 测试 2: 宽层场景 (/perf-test/wide-*)
+----------------------------------------
+  GET /perf-test/wide-100 (100 子节点) | 平均:    344ms | 最佳:    310ms | 响应大小:     29KB
+  [SKIP] /perf-test/wide-1k (无数据，请先运行 generate-data.sh)
+  [SKIP] /perf-test/wide-5k (无数据，请先运行 generate-data.sh)
+  [SKIP] /perf-test/wide-10k (无数据，请先运行 generate-data.sh)
+  [SKIP] /perf-test/wide-50k (无数据，请先运行 generate-data.sh)
+  [SKIP] /perf-test/wide-100k (无数据，请先运行 generate-data.sh)
+
+>>> 测试 3: 深层场景 (/perf-test/deep/level-*)
+----------------------------------------
+  GET /perf-test/deep/level-01 (深度 1, 6 子节点) | 平均:    243ms | 最佳:    217ms | 响应大小:      1KB
+  GET /perf-test/deep/level-01/level-02/level-03/level-04/level-05 (深度 5, 6 子节点) | 平均:    216ms | 最佳:    197ms | 响应大小:      2KB
+  GET /perf-test/deep/level-01/level-02/level-03/level-04/level-05/level-06/level-07/level-08/level-09/level-10 (深度 10, 5 子节点) | 平均:    232ms | 最佳:    188ms | 响应大小:      2KB
+
+>>> 测试 4: 综合场景 (/perf-test/combined)
+----------------------------------------
+
+>>> 测试 5: 并发压测 (10 并发 × 100 请求)
+----------------------------------------
+[0;32m[INFO][0m  使用 ab 进行并发测试 (如未安装请 brew install httpd)...
+
+Connection Times (ms)
+              min  mean[+/-sd] median   max
+Connect:        0    1   0.8      0       5
+Processing:     3   31  20.7     36      85
+Waiting:        3   30  20.6     35      84
+Total:          4   31  20.9     36      90
+WARNING: The median and mean for the initial connection time are not within a normal deviation
+        These results are probably not that reliable.
+
+Percentage of the requests served within a certain time (ms)
+  50%     36
+  66%     44
+  75%     46
+  80%     48
+  90%     54
+  95%     58
+  98%     85
+  99%     90
+ 100%     90 (longest request)
+
+==========================================
+  测试完成!
+  结果保存至: ./benchmark-results/benchmark-20260630_185940.txt
+==========================================

@@ -1,0 +1,62 @@
+==========================================
+  ZK Console API 性能基准测试
+  时间: 2026-06-30 19:00:51
+  服务: http://localhost:2188/api
+  ZK:   localhost:2181
+==========================================
+
+[0;32m[INFO][0m  连接到 ZK...
+[0;32m[INFO][0m  连接 ID: 49cbf2ef...
+
+>>> 测试 1: 根路径 /
+----------------------------------------
+  GET / (根节点)                   | 平均:    311ms | 最佳:    298ms | 响应大小:     871B
+
+>>> 测试 2: 宽层场景 (/perf-test/wide-*)
+----------------------------------------
+  [SKIP] /perf-test/wide-100 (无数据，请先运行 generate-data.sh)
+  GET /perf-test/wide-1k (1000 子节点) | 平均:   1676ms | 最佳:   1456ms | 响应大小:    295KB
+  [SKIP] /perf-test/wide-5k (无数据，请先运行 generate-data.sh)
+  [SKIP] /perf-test/wide-10k (无数据，请先运行 generate-data.sh)
+  [SKIP] /perf-test/wide-50k (无数据，请先运行 generate-data.sh)
+  [SKIP] /perf-test/wide-100k (无数据，请先运行 generate-data.sh)
+
+>>> 测试 3: 深层场景 (/perf-test/deep/level-*)
+----------------------------------------
+  GET /perf-test/deep/level-01 (深度 1, 4 子节点) | 平均:    306ms | 最佳:    282ms | 响应大小:      1KB
+  GET /perf-test/deep/level-01/level-02/level-03/level-04/level-05 (深度 5, 4 子节点) | 平均:    301ms | 最佳:    258ms | 响应大小:      1KB
+  GET /perf-test/deep/level-01/level-02/level-03/level-04/level-05/level-06/level-07/level-08/level-09/level-10 (深度 10, 4 子节点) | 平均:    280ms | 最佳:    261ms | 响应大小:      1KB
+  GET /perf-test/deep/level-01/level-02/level-03/level-04/level-05/level-06/level-07/level-08/level-09/level-10/level-11/level-12/level-13/level-14/level-15 (深度 15, 4 子节点) | 平均:    263ms | 最佳:    228ms | 响应大小:      1KB
+  GET /perf-test/deep/level-01/level-02/level-03/level-04/level-05/level-06/level-07/level-08/level-09/level-10/level-11/level-12/level-13/level-14/level-15/level-16/level-17/level-18/level-19/level-20 (深度 20, 3 子节点) | 平均:    247ms | 最佳:    228ms | 响应大小:      1KB
+
+>>> 测试 4: 综合场景 (/perf-test/combined)
+----------------------------------------
+
+>>> 测试 5: 并发压测 (10 并发 × 100 请求)
+----------------------------------------
+[0;32m[INFO][0m  使用 ab 进行并发测试 (如未安装请 brew install httpd)...
+Time per request:       155.763 [ms] (mean, across all concurrent requests)
+Transfer rate:          1901.29 [Kbytes/sec] received
+
+Connection Times (ms)
+              min  mean[+/-sd] median   max
+Connect:        0    0   0.2      0       1
+Processing:   795 1476 358.8   1340    2195
+Waiting:      787 1469 355.4   1335    2186
+Total:        796 1476 359.0   1341    2196
+
+Percentage of the requests served within a certain time (ms)
+  50%   1341
+  66%   1590
+  75%   1597
+  80%   2004
+  90%   2188
+  95%   2191
+  98%   2195
+  99%   2196
+ 100%   2196 (longest request)
+
+==========================================
+  测试完成!
+  结果保存至: ./benchmark-results/benchmark-20260630_190051.txt
+==========================================
