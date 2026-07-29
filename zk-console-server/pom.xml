@@ -18,7 +18,7 @@
     <description>ZooKeeper Management Console Backend</description>
 
     <properties>
-        <java.version>25</java.version>
+        <java.version>17</java.version>
         <curator.version>5.6.0</curator.version>
         <lombok.version>1.18.46</lombok.version>
         <!-- 默认构建 Mac/Linux，-Pwindows 切换为 Windows -->
@@ -71,6 +71,13 @@
             <groupId>org.projectlombok</groupId>
             <artifactId>lombok</artifactId>
             <optional>true</optional>
+        </dependency>
+
+        <!-- 单元测试 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 
@@ -163,13 +170,13 @@
                 </executions>
             </plugin>
 
-            <!-- JRE 生成: 默认 Mac jlink, -Pwindows 则交叉构建 -->
+            <!-- JRE 生成: 默认使用本机 jlink，-Pwindows 则复制完整 Windows JRE -->
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
                 <artifactId>exec-maven-plugin</artifactId>
                 <version>3.1.0</version>
                 <executions>
-                    <!-- 默认: Mac jlink 生成 Mac/Linux JRE -->
+                    <!-- 默认: 使用本机 jlink 生成对应平台 JRE -->
                     <execution>
                         <id>jlink-runtime</id>
                         <phase>package</phase>
@@ -189,7 +196,7 @@
                             </arguments>
                         </configuration>
                     </execution>
-                    <!-- Windows profile: 交叉构建 Windows JRE -->
+                    <!-- Windows profile: 获取并复制完整 Windows JRE，避免跨平台模块混装 -->
                     <execution>
                         <id>build-windows-runtime</id>
                         <phase>prepare-package</phase>

@@ -12,6 +12,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -26,6 +27,14 @@ public class ZkNodeService {
                     .withZone(ZoneId.systemDefault());
 
     /**
+     * 节点名称比较器：先忽略大小写排序；仅大小写不同时，小写名称排在大写名称前。
+     */
+    private static final Comparator<String> NODE_NAME_COMPARATOR = (left, right) -> {
+        int caseInsensitiveResult = left.compareToIgnoreCase(right);
+        return caseInsensitiveResult != 0 ? caseInsensitiveResult : right.compareTo(left);
+    };
+
+    /**
      * 获取子节点列表（支持分页）
      *
      * @param curator   CuratorFramework 实例
@@ -38,8 +47,8 @@ public class ZkNodeService {
     public ChildrenResult getChildren(CuratorFramework curator, String path, boolean recursive,
                                        int offset, int limit) throws Exception {
         List<String> childNames = curator.getChildren().forPath(path);
-        // 按名称排序保证分页稳定
-        childNames.sort(String::compareTo);
+        // 分页前完成大小写无关的全局排序，保证不同分页拼接后顺序稳定
+        childNames.sort(NODE_NAME_COMPARATOR);
         int total = childNames.size();
 
         // 分页截取
@@ -88,6 +97,7 @@ public class ZkNodeService {
             result.add(node);
             if (node.isHasChildren()) {
                 List<String> childNames = curator.getChildren().forPath(node.getPath());
+                childNames.sort(NODE_NAME_COMPARATOR);
                 List<ZkNodeVO> childNodes = new ArrayList<>();
                 for (String name : childNames) {
                     String childPath = node.getPath() + "/" + name;
@@ -117,20 +127,19 @@ public class ZkNodeService {
     public NodeDataResult getData(CuratorFramework curator, String path) throws Exception {
         Stat stat = new Stat();
         byte[] rawData = curator.getData().storingStatIn(stat).forPath(path);
+        // ZooKeeper 允许节点数据为 null，统一按空内容展示，避免文本和 Base64 转换空指针
+        if (rawData == null) {
+            rawData = new byte[0];
+        }
 
         String data;
         String format;
 
-        try {
-            data = new String(rawData, StandardCharsets.UTF_8);
-            // 检查是否为有效的 UTF-8 可打印文本
-            if (isPrintableText(data)) {
-                format = "text";
-            } else {
-                data = Base64.getEncoder().encodeToString(rawData);
-                format = "base64";
-            }
-        } catch (Exception e) {
+        data = new String(rawData, StandardCharsets.UTF_8);
+        // 检查是否为有效的 UTF-8 可打印文本
+        if (isPrintableText(data)) {
+            format = "text";
+        } else {
             data = Base64.getEncoder().encodeToString(rawData);
             format = "base64";
         }

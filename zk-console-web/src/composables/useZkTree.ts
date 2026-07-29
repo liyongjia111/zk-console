@@ -114,7 +114,6 @@ export function useZkTree() {
       ? parentNode.children.findIndex((n) => n.path === path)
       : tree.rootNodes.findIndex((n) => n.path === path);
 
-    const ROW_HEIGHT = 26;
     const selector = `.tree-item__name[title="${path.replace(/"/g, '\\"')}"]`;
 
     // 1) 如果目标在虚拟滚动容器中，先滚到对应位置让虚拟渲染出该行
@@ -126,9 +125,10 @@ export function useZkTree() {
       const virtualContainer = parentTreeItem?.parentElement?.querySelector('.tree-item__virtual-container') as HTMLElement | null;
 
       if (virtualContainer) {
-        const containerHeight = virtualContainer.clientHeight;
-        // 将目标索引位置滚到容器中央
-        virtualContainer.scrollTop = Math.max(0, targetIndex * ROW_HEIGHT - containerHeight / 2 + ROW_HEIGHT / 2);
+        // 交给虚拟列表依据动态测量后的真实行高完成定位
+        virtualContainer.dispatchEvent(
+          new CustomEvent<number>('zk-scroll-to-index', { detail: targetIndex }),
+        );
         // 等虚拟滚动渲染
         await new Promise((r) => requestAnimationFrame(r));
         await new Promise((r) => requestAnimationFrame(r));

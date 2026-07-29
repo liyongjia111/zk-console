@@ -130,7 +130,7 @@ function onEditorChange(val: string): void {
 
 /** 监听选中节点变化，更新状态 */
 watch(
-  () => selectedNodeData.value,
+  [selectedNode, selectedNodeData],
   () => {
     editorData.value = '';
     editorFormatted.value = false;

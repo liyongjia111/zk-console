@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
+import { isAxiosError } from 'axios';
 import type { ZkTreeNode, ZkNodeData } from '@/types';
 import * as zkApi from '@/api/zkNode';
 
@@ -10,6 +11,7 @@ interface ConnectionTreeData {
   selectedNodeData: ZkNodeData | null;
   loading: boolean;
   dataLoading: boolean;
+  dataRequestId: number;
 }
 
 export const useZkTreeStore = defineStore('zkTree', () => {
@@ -90,9 +92,54 @@ export const useZkTreeStore = defineStore('zkTree', () => {
         selectedNodeData: null,
         loading: false,
         dataLoading: false,
+        dataRequestId: 0,
       };
     }
     return treeMap.value[connId];
+  }
+
+  /** 判断请求是否因节点不存在而失败 */
+  function isNodeNotFoundError(error: unknown): boolean {
+    return isAxiosError(error) && error.response?.status === 404;
+  }
+
+  /** 判断节点路径是否等于或位于指定路径之下 */
+  function isSameOrDescendant(path: string, parentPath: string): boolean {
+    if (parentPath === '/') {
+      return path.startsWith('/');
+    }
+    return path === parentPath || path.startsWith(`${parentPath}/`);
+  }
+
+  /** 清理已不存在节点的本地选择和最近访问状态 */
+  function clearMissingNodeState(
+    connId: string,
+    tree: ConnectionTreeData,
+    missingPath: string,
+  ): void {
+    if (tree.selectedNode && isSameOrDescendant(tree.selectedNode.path, missingPath)) {
+      tree.selectedNode = null;
+      tree.selectedNodeData = null;
+      tree.dataLoading = false;
+      tree.dataRequestId += 1;
+    }
+
+    const recentNodes = recentNodesMap.value[connId] || [];
+    const filtered = recentNodes.filter((node) => !isSameOrDescendant(node.path, missingPath));
+    if (filtered.length !== recentNodes.length) {
+      recentNodesMap.value[connId] = filtered;
+      saveRecentToBackend(connId);
+    }
+  }
+
+  /** 节点已被外部删除时清理状态并重新加载树 */
+  async function recoverMissingNode(
+    connId: string,
+    tree: ConnectionTreeData,
+    missingPath: string,
+  ): Promise<void> {
+    clearMissingNodeState(connId, tree, missingPath);
+    await loadRootNodes(connId);
   }
 
   /** 获取指定连接当前的树数据 */
@@ -112,8 +159,7 @@ export const useZkTreeStore = defineStore('zkTree', () => {
           expanded: false,
           loading: false,
           children: [],
-        }))
-        .sort((a, b) => a.name.localeCompare(b.name));
+        }));
     } finally {
       tree.loading = false;
     }
@@ -124,6 +170,7 @@ export const useZkTreeStore = defineStore('zkTree', () => {
 
   /** 懒加载子节点（首次展开，加载第一页） */
   async function loadChildren(connId: string, node: ZkTreeNode): Promise<void> {
+    const tree = ensureTree(connId);
     node.loading = true;
     try {
       const res = await zkApi.getChildren(connId, node.path, false, 0, VIRTUAL_PAGE_SIZE);
@@ -133,13 +180,20 @@ export const useZkTreeStore = defineStore('zkTree', () => {
           expanded: false,
           loading: false,
           children: [],
-        }))
-        .sort((a, b) => a.name.localeCompare(b.name));
+        }));
       // 分页状态
       node.childrenTotal = res.total;
       node.childrenOffset = res.nodes.length;
       node.hasMoreChildren = res.total > res.nodes.length;
       node.expanded = true;
+    } catch (error: unknown) {
+      if (isNodeNotFoundError(error)) {
+        // 终止 expandToPath 中针对旧节点的分页循环
+        node.hasMoreChildren = false;
+        await recoverMissingNode(connId, tree, node.path);
+        return;
+      }
+      throw error;
     } finally {
       node.loading = false;
     }
@@ -148,6 +202,7 @@ export const useZkTreeStore = defineStore('zkTree', () => {
   /** 加载更多子节点（滚动触发） */
   async function loadMoreChildren(connId: string, node: ZkTreeNode): Promise<void> {
     if (!node.hasMoreChildren || node.loading) return;
+    const tree = ensureTree(connId);
     node.loading = true;
     try {
       const offset = node.childrenOffset ?? 0;
@@ -161,6 +216,14 @@ export const useZkTreeStore = defineStore('zkTree', () => {
       node.children = [...(node.children || []), ...newNodes];
       node.childrenOffset = offset + res.nodes.length;
       node.hasMoreChildren = (node.childrenOffset ?? 0) < res.total;
+    } catch (error: unknown) {
+      if (isNodeNotFoundError(error)) {
+        // 终止 expandToPath 中针对旧节点的分页循环
+        node.hasMoreChildren = false;
+        await recoverMissingNode(connId, tree, node.path);
+        return;
+      }
+      throw error;
     } finally {
       node.loading = false;
     }
@@ -174,18 +237,30 @@ export const useZkTreeStore = defineStore('zkTree', () => {
   /** 选中节点并加载其数据 */
   async function selectNode(connId: string, node: ZkTreeNode): Promise<void> {
     const tree = ensureTree(connId);
+    const requestId = ++tree.dataRequestId;
     tree.selectedNode = node;
     tree.selectedNodeData = null;
     tree.dataLoading = true;
 
     try {
       const res = await zkApi.getNodeData(connId, node.path);
+      // 用户可能已切换节点，迟到响应不得覆盖当前选择
+      if (requestId !== tree.dataRequestId || tree.selectedNode?.path !== node.path) return;
       tree.selectedNodeData = res;
       trackRecent(connId, node.name || '/', node.path);
       // 展开树到该节点
       await expandToPath(connId, node.path);
+    } catch (error: unknown) {
+      if (requestId !== tree.dataRequestId) return;
+      if (isNodeNotFoundError(error)) {
+        await recoverMissingNode(connId, tree, node.path);
+        return;
+      }
+      throw error;
     } finally {
-      tree.dataLoading = false;
+      if (requestId === tree.dataRequestId) {
+        tree.dataLoading = false;
+      }
     }
   }
 
@@ -229,10 +304,19 @@ export const useZkTreeStore = defineStore('zkTree', () => {
               while (parentNode.hasMoreChildren) {
                 const existing = (parentNode.children || []).find((n) => n.path === accumulatedPath);
                 if (existing) { found = existing; break; }
+                const previousOffset = parentNode.childrenOffset ?? 0;
                 await loadMoreChildren(connId, parentNode);
+                // 并发请求尚未完成或服务端未推进分页时退出，避免空转
+                if (parentNode.loading || (parentNode.childrenOffset ?? 0) <= previousOffset) {
+                  break;
+                }
               }
             }
-            if (!found) {
+            // 404 恢复会重载整棵树，不得继续操作已被替换的旧节点对象
+            if (findNodeByPath(tree.rootNodes, parentPath) !== parentNode) {
+              return;
+            }
+            if (!found && !parentNode.expanded && !parentNode.loading) {
               await loadChildren(connId, parentNode);
             }
             currentNodes = parentNode.children || [];
@@ -285,6 +369,7 @@ export const useZkTreeStore = defineStore('zkTree', () => {
 
   /** 刷新指定节点 */
   async function refreshNode(connId: string, node: ZkTreeNode): Promise<void> {
+    const tree = ensureTree(connId);
     node.loading = true;
     try {
       const res = await zkApi.getChildren(connId, node.path, false);
@@ -299,10 +384,16 @@ export const useZkTreeStore = defineStore('zkTree', () => {
             expanded: false,
             loading: false,
             children: [],
-          }))
-          .sort((a, b) => a.name.localeCompare(b.name));
+          }));
       }
       node.hasChildren = res.nodes.length > 0;
+    } catch (error: unknown) {
+      if (isNodeNotFoundError(error)) {
+        // 恢复该连接的树；仅当当前选择属于失效子树时才会被清理
+        await recoverMissingNode(connId, tree, node.path);
+        return;
+      }
+      throw error;
     } finally {
       node.loading = false;
     }
@@ -314,12 +405,23 @@ export const useZkTreeStore = defineStore('zkTree', () => {
     const node = tree.selectedNode;
     if (!node) return;
 
+    const requestId = ++tree.dataRequestId;
     tree.dataLoading = true;
     try {
       const res = await zkApi.getNodeData(connId, node.path);
+      if (requestId !== tree.dataRequestId || tree.selectedNode?.path !== node.path) return;
       tree.selectedNodeData = res;
+    } catch (error: unknown) {
+      if (requestId !== tree.dataRequestId) return;
+      if (isNodeNotFoundError(error)) {
+        await recoverMissingNode(connId, tree, node.path);
+        return;
+      }
+      throw error;
     } finally {
-      tree.dataLoading = false;
+      if (requestId === tree.dataRequestId) {
+        tree.dataLoading = false;
+      }
     }
   }
 
@@ -350,6 +452,7 @@ export const useZkTreeStore = defineStore('zkTree', () => {
     recursive: boolean = false,
   ): Promise<void> {
     await zkApi.deleteNode(connId, path, recursive);
+    clearMissingNodeState(connId, ensureTree(connId), path);
   }
 
   /** 清理指定连接的树数据 */

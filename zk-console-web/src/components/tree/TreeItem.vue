@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import type { ComponentPublicInstance } from 'vue';
 import { useVirtualizer } from '@tanstack/vue-virtual';
 import { useZkTree } from '@/composables/useZkTree';
 import type { ZkTreeNode } from '@/types';
@@ -50,6 +51,21 @@ const virtualizer = useVirtualizer(
     overscan: 10,
   })),
 );
+
+/** 将展开后的真实行高反馈给虚拟列表，避免固定 26px 导致后续节点覆盖 */
+function measureVirtualRow(element: Element | ComponentPublicInstance | null): void {
+  if (element instanceof Element) {
+    virtualizer.value.measureElement(element);
+  }
+}
+
+/** 按虚拟列表的真实测量结果定位节点 */
+function handleScrollToIndex(event: CustomEvent<number>): void {
+  const index = event.detail;
+  if (Number.isInteger(index) && index >= 0) {
+    virtualizer.value.scrollToIndex(index, { align: 'center' });
+  }
+}
 
 // 滚动接近底部时自动加载下一页
 watch(
@@ -148,6 +164,7 @@ function handleContextMenu(event: MouseEvent): void {
       v-if="node.expanded && useVirtual"
       ref="virtualParentRef"
       class="tree-item__virtual-container"
+      @zk-scroll-to-index="handleScrollToIndex"
     >
       <div
         class="tree-item__virtual-inner"
@@ -157,12 +174,13 @@ function handleContextMenu(event: MouseEvent): void {
           v-for="virtualRow in virtualizer.getVirtualItems()"
           :key="String(virtualRow.key)"
           class="tree-item__virtual-row"
+          :data-index="virtualRow.index"
+          :ref="measureVirtualRow"
           :style="{
             position: 'absolute',
             top: 0,
             left: 0,
             width: '100%',
-            height: virtualRow.size + 'px',
             transform: `translateY(${virtualRow.start}px)`,
           }"
         >
