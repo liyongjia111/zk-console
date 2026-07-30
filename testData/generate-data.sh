@@ -23,10 +23,20 @@ log_error() { echo -e "${RED}[ERROR]${NC} $*"; }
 CONN_ID=""
 
 api_connect() {
-  local resp
-  resp=$(curl -s -X POST "${BASE_URL}/connections" \
+  local payload resp
+  payload="$(python3 - "$ZK_HOST" "$ZK_PORT" <<'PY'
+import json
+import sys
+print(json.dumps({
+    "address": sys.argv[1],
+    "port": int(sys.argv[2]),
+    "name": "perf-test-generator",
+}))
+PY
+)"
+  resp=$(curl -sS --fail-with-body -X POST "${BASE_URL}/connections" \
     -H "Content-Type: application/json" \
-    -d "{\"address\":\"${ZK_HOST}\",\"port\":${ZK_PORT},\"name\":\"perf-test-generator\"}")
+    -d "$payload")
   CONN_ID=$(echo "$resp" | python3 -c "import sys,json; print(json.load(sys.stdin)['data']['connectionId'])" 2>/dev/null)
   if [[ -z "$CONN_ID" || "$CONN_ID" == "null" ]]; then
     log_error "连接 ZK 失败: $resp"
@@ -37,22 +47,24 @@ api_connect() {
 
 api_disconnect() {
   if [[ -n "${CONN_ID:-}" ]]; then
-    curl -s -X DELETE "${BASE_URL}/connections/${CONN_ID}" > /dev/null 2>&1 || true
+    curl -sS -X DELETE "${BASE_URL}/connections/${CONN_ID}" > /dev/null 2>&1 || true
+    CONN_ID=""
   fi
 }
+trap api_disconnect EXIT INT TERM
 
 api_create() {
   local parent="$1"
   local name="$2"
   local data="${3:-perf-test-data}"
-  curl -s -X POST "${BASE_URL}/connections/${CONN_ID}/nodes?parentPath=${parent}" \
+  curl -sS --fail-with-body -X POST "${BASE_URL}/connections/${CONN_ID}/nodes?parentPath=${parent}" \
     -H "Content-Type: application/json" \
     -d "{\"name\":\"${name}\",\"data\":\"${data}\",\"mode\":\"PERSISTENT\"}" > /dev/null 2>&1
 }
 
 api_delete_recursive() {
   local path="$1"
-  curl -s -X DELETE "${BASE_URL}/connections/${CONN_ID}/nodes?path=${path}&recursive=true" > /dev/null 2>&1
+  curl -sS --fail-with-body -X DELETE "${BASE_URL}/connections/${CONN_ID}/nodes?path=${path}&recursive=true" > /dev/null 2>&1
 }
 
 generate_wide_layer() {

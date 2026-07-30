@@ -1,0 +1,61 @@
+name: 单元测试与端到端验证
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: 构建、测试与浏览器端到端
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: 配置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: zk-console-web/package-lock.json
+
+      - name: 安装前端依赖
+        working-directory: zk-console-web
+        run: npm ci
+
+      - name: 构建前端
+        working-directory: zk-console-web
+        run: npm run build
+
+      - name: 运行后端单元与集成测试
+        working-directory: zk-console-server
+        run: mvn --batch-mode test
+
+      - name: 安装 Playwright Chromium
+        working-directory: zk-console-web
+        run: npx playwright install --with-deps chromium
+
+      - name: 运行系统端到端测试
+        working-directory: zk-console-web
+        run: npm run test:e2e
+
+      - name: 保存失败现场
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 端到端测试失败现场
+          path: test-results/e2e/
+          if-no-files-found: ignore
+          retention-days: 7

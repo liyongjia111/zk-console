@@ -3,7 +3,9 @@ package com.zkconsole.perftest;
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.framework.CuratorFrameworkFactory;
 import org.apache.curator.retry.ExponentialBackoffRetry;
+import org.apache.zookeeper.KeeperException;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.*;
@@ -28,7 +30,10 @@ public class DataGenerator {
     private static final String ROOT = "/perf-test";
     private static final int BATCH_SIZE = 500;
     private static final int THREADS = 10;
-    private static final byte[] DATA = "perf-test-data".getBytes();
+    private static final int MAX_WIDE_NODES = 100_000;
+    private static final int MAX_DEPTH = 50;
+    private static final int MAX_WIDTH = 1_000;
+    private static final byte[] DATA = "perf-test-data".getBytes(StandardCharsets.UTF_8);
 
     private final CuratorFramework curator;
     private final AtomicLong createdCount = new AtomicLong(0);
@@ -62,22 +67,29 @@ public class DataGenerator {
             // 清理旧数据
             System.out.println("[INFO] 清理旧测试数据...");
             try { gen.curator.delete().deletingChildrenIfNeeded().forPath(ROOT); }
-            catch (Exception ignored) {}
+            catch (KeeperException.NoNodeException ignored) {}
             Thread.sleep(500);
 
             // 创建根节点
-            gen.curator.create().creatingParentsIfNeeded().forPath(ROOT, "perf-test-root".getBytes());
+            gen.curator.create().creatingParentsIfNeeded().forPath(
+                    ROOT,
+                    "perf-test-root".getBytes(StandardCharsets.UTF_8)
+            );
 
             String mode = args[0];
             switch (mode) {
                 case "wide" -> {
                     int count = args.length > 1 ? Integer.parseInt(args[1]) : 1000;
-                    System.out.printf("[INFO] ===== 宽层测试: /perf-test/wide/%d 个子节点 =====%n", count);
-                    gen.generateWide(ROOT + "/wide", count);
+                    validateRange("宽层节点数", count, 1, MAX_WIDE_NODES);
+                    String path = ROOT + "/wide-" + formatCountLabel(count);
+                    System.out.printf("[INFO] ===== 宽层测试: %s/%d 个子节点 =====%n", path, count);
+                    gen.generateWide(path, count);
                 }
                 case "deep" -> {
                     int depth = args.length > 1 ? Integer.parseInt(args[1]) : 20;
                     int width = args.length > 2 ? Integer.parseInt(args[2]) : 10;
+                    validateRange("深度", depth, 1, MAX_DEPTH);
+                    validateRange("每层宽度", width, 1, MAX_WIDTH);
                     System.out.printf("[INFO] ===== 深层测试: %d 层, 每层 %d 节点 =====%n", depth, width);
                     gen.generateDeep(ROOT + "/deep", depth, width);
                 }
@@ -99,6 +111,11 @@ public class DataGenerator {
             }
 
             gen.printStats();
+            if (gen.errorCount.get() > 0) {
+                throw new IllegalStateException(
+                        "数据生成存在失败节点: " + gen.errorCount.get()
+                );
+            }
         } finally {
             gen.close();
         }
@@ -110,11 +127,13 @@ public class DataGenerator {
 
     /** 宽层生成: 在指定路径下创建 count 个子节点 */
     void generateWide(String parentPath, int count) throws Exception {
+        validateRange("宽层节点数", count, 1, MAX_WIDE_NODES);
         // 确保父节点存在
         curator.create().creatingParentsIfNeeded().forPath(parentPath, DATA);
 
         ExecutorService pool = Executors.newFixedThreadPool(THREADS);
         List<Future<?>> futures = new ArrayList<>();
+        long countBefore = createdCount.get();
 
         int batches = (count + BATCH_SIZE - 1) / BATCH_SIZE;
         for (int b = 0; b < batches; b++) {
@@ -130,9 +149,10 @@ public class DataGenerator {
                                 .creatingParentsIfNeeded()
                                 .forPath(parent + "/" + nodeName, DATA);
                         long total = createdCount.incrementAndGet();
-                        if (total % 5000 == 0) {
+                        long currentWideCount = total - countBefore;
+                        if (currentWideCount % 5000 == 0) {
                             System.out.printf("  [进度] 已创建 %,d / %,d 节点 (%.1f%%)%n",
-                                    total, count, total * 100.0 / count);
+                                    currentWideCount, count, currentWideCount * 100.0 / count);
                         }
                     } catch (Exception e) {
                         errorCount.incrementAndGet();
@@ -144,16 +164,31 @@ public class DataGenerator {
             }));
         }
 
-        // 等待完成
-        for (Future<?> f : futures) {
-            try { f.get(300, TimeUnit.SECONDS); }
-            catch (TimeoutException e) { System.err.println("[WARN] 批次超时"); }
+        try {
+            for (Future<?> future : futures) {
+                try {
+                    future.get(300, TimeUnit.SECONDS);
+                } catch (TimeoutException e) {
+                    future.cancel(true);
+                    errorCount.incrementAndGet();
+                    throw new IllegalStateException("数据生成批次超过 300 秒", e);
+                } catch (ExecutionException e) {
+                    throw new IllegalStateException("数据生成批次执行失败", e.getCause());
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+            if (!pool.awaitTermination(30, TimeUnit.SECONDS)) {
+                errorCount.incrementAndGet();
+                throw new IllegalStateException("数据生成线程池未在 30 秒内退出");
+            }
         }
-        pool.shutdown();
     }
 
     /** 深层生成: depth 层，每层 width 个子节点 */
     void generateDeep(String rootPath, int depth, int width) throws Exception {
+        validateRange("深度", depth, 1, MAX_DEPTH);
+        validateRange("每层宽度", width, 1, MAX_WIDTH);
         curator.create().creatingParentsIfNeeded().forPath(rootPath, DATA);
         createdCount.incrementAndGet();
 
@@ -252,5 +287,20 @@ public class DataGenerator {
         System.out.println("JVM 参数建议:");
         System.out.println("  -Dzk.host=localhost:2181  指定 ZK 地址");
         System.out.println("  -Xmx2g                    大内存 (100K 节点需要)");
+    }
+
+    private static void validateRange(String label, int value, int minimum, int maximum) {
+        if (value < minimum || value > maximum) {
+            throw new IllegalArgumentException(
+                    label + "必须在 " + minimum + " 到 " + maximum + " 之间"
+            );
+        }
+    }
+
+    private static String formatCountLabel(int count) {
+        if (count >= 1_000 && count % 1_000 == 0) {
+            return (count / 1_000) + "k";
+        }
+        return Integer.toString(count);
     }
 }

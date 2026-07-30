@@ -1,70 +1,67 @@
-#!/bin/bash
-# ============================================================
-# 编译并运行 Java 海量数据生成器
-# 前提: 需要 Maven, zk-console-server 已编译过 (mvn compile)
-# ============================================================
+#!/usr/bin/env bash
+# 在临时目录编译并运行海量数据生成器，不向生产源码目录复制文件。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SERVER_DIR="$(cd "$SCRIPT_DIR/../zk-console-server" && pwd)"
+BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/zk-generator.XXXXXX")"
+touch "$BUILD_DIR/.zk-generator-owned"
+
 GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
 RED='\033[0;31m'
 NC='\033[0m'
 
 log_info()  { echo -e "${GREEN}[INFO]${NC}  $*"; }
-log_warn()  { echo -e "${YELLOW}[WARN]${NC}  $*"; }
 log_error() { echo -e "${RED}[ERROR]${NC} $*"; }
 
-# ============================================================
-# 检查环境
-# ============================================================
+cleanup() {
+  if [[ -f "$BUILD_DIR/.zk-generator-owned" ]]; then
+    rm -rf -- "$BUILD_DIR"
+  fi
+}
+trap cleanup EXIT INT TERM
 
-if ! command -v mvn &>/dev/null; then
-  log_error "需要 Maven, 请先安装: brew install maven"
-  exit 1
-fi
+for command_name in mvn java javac; do
+  if ! command -v "$command_name" >/dev/null 2>&1; then
+    log_error "缺少命令: ${command_name}，请安装 Java 17+ 和 Maven"
+    exit 1
+  fi
+done
 
-if ! command -v java &>/dev/null; then
-  log_error "需要 Java 17+"
-  exit 1
-fi
+mkdir -p "$BUILD_DIR/classes"
+read -r -a MAVEN_EXTRA_ARGS <<< "${MAVEN_ARGS:-}"
 
-# ============================================================
-# 编译
-# ============================================================
+log_info "构建运行时 classpath..."
+(
+  cd "$SERVER_DIR"
+  mvn "${MAVEN_EXTRA_ARGS[@]}" -q \
+    dependency:build-classpath \
+    -DincludeScope=runtime \
+    -Dmdep.outputFile="$BUILD_DIR/classpath.txt"
+)
+RUNTIME_CLASSPATH="$(cat "$BUILD_DIR/classpath.txt")"
+CP_SEPARATOR=":"
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) CP_SEPARATOR=";" ;;
+esac
 
-log_info "复制 DataGenerator.java 到 server 源码目录..."
+log_info "在临时目录编译 DataGenerator.java..."
+javac \
+  -encoding UTF-8 \
+  -cp "$RUNTIME_CLASSPATH" \
+  -d "$BUILD_DIR/classes" \
+  "$SCRIPT_DIR/DataGenerator.java"
 
-# 创建目录结构
-mkdir -p "$SERVER_DIR/src/main/java/com/zkconsole/perftest"
-cp "$SCRIPT_DIR/DataGenerator.java" "$SERVER_DIR/src/main/java/com/zkconsole/perftest/"
-
-log_info "编译项目..."
-cd "$SERVER_DIR"
-mvn compile -q -DskipTests 2>&1 | tail -3
-
-# ============================================================
-# 构建 classpath
-# ============================================================
-
-log_info "构建 classpath..."
-CP_FILE=$(mktemp /tmp/zk-cp-XXXXXX)
-mvn dependency:build-classpath -q -DincludeScope=runtime -Dmdep.outputFile="$CP_FILE" 2>/dev/null
-CLASSPATH="target/classes:$(cat "$CP_FILE")"
-rm -f "$CP_FILE"
-
-# ============================================================
-# 运行
-# ============================================================
-
-JVM_OPTS="${JVM_OPTS:--Xmx2g -Xms512m}"
 MODE="${1:-wide}"
-ARGS="${*:2}"
+GENERATOR_ARGS=("${@:2}")
+read -r -a JVM_ARGS <<< "${JVM_OPTS:--Xmx2g -Xms512m}"
 
-log_info "运行 DataGenerator (mode=$MODE, jvm=$JVM_OPTS)..."
-echo ""
+log_info "运行 DataGenerator（mode=${MODE}）..."
+java \
+  "${JVM_ARGS[@]}" \
+  -cp "$BUILD_DIR/classes${CP_SEPARATOR}$RUNTIME_CLASSPATH" \
+  com.zkconsole.perftest.DataGenerator \
+  "$MODE" \
+  "${GENERATOR_ARGS[@]}"
 
-java $JVM_OPTS -cp "$CLASSPATH" com.zkconsole.perftest.DataGenerator "$MODE" $ARGS
-
-log_info "完成! 数据位于 ZK 路径: /perf-test/"
+log_info "完成，数据位于 ZooKeeper 路径: /perf-test/"
