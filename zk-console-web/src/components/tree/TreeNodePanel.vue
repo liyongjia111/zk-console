@@ -8,7 +8,20 @@ import type { ZkTreeNode, ContextMenuPosition, ContextMenuItem } from '@/types';
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { searchNodes } from '@/api/zkNode';
 
-const { rootNodes, treeLoading, selectedNode, isEditing, recentNodes, loadRoot, selectNode, refreshNode, getPathSegments, locateInTree } =
+const {
+  rootNodes,
+  hasMoreRoot,
+  rootLoadingMore,
+  treeLoading,
+  selectedNode,
+  isEditing,
+  recentNodes,
+  loadMoreRoot,
+  selectNode,
+  refreshNode,
+  getPathSegments,
+  locateInTree,
+} =
   useZkTree();
 const connStore = useConnectionStore();
 
@@ -30,31 +43,58 @@ const searchResults = ref<{ name: string; path: string; hasChildren: boolean }[]
 const searching = ref(false);
 const showSearchResults = ref(false);
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
+let searchRequestId = 0;
+let searchAbortController: AbortController | null = null;
 
 /** 防抖搜索（300ms） */
 function onSearchInput(): void {
   if (searchTimer) clearTimeout(searchTimer);
+  searchAbortController?.abort();
+  searchAbortController = null;
+  const requestId = ++searchRequestId;
   const q = searchQuery.value.trim();
   if (!q) {
     searchResults.value = [];
     showSearchResults.value = false;
+    searching.value = false;
     return;
   }
   searchTimer = setTimeout(async () => {
-    if (!connStore.activeConnId || !searchQuery.value.trim()) return;
+    searchTimer = null;
+    const connectionId = connStore.activeConnId;
+    if (!connectionId || searchQuery.value.trim() !== q) return;
     const rootPath = selectedNode.value?.path || '/';
+    const abortController = new AbortController();
+    searchAbortController = abortController;
     searching.value = true;
     try {
-      searchResults.value = await searchNodes(
-        connStore.activeConnId,
-        searchQuery.value.trim(),
+      const results = await searchNodes(
+        connectionId,
+        q,
         rootPath,
+        5,
+        50,
+        abortController.signal,
       );
+      if (requestId !== searchRequestId
+          || connStore.activeConnId !== connectionId
+          || searchQuery.value.trim() !== q
+          || (selectedNode.value?.path || '/') !== rootPath) {
+        return;
+      }
+      searchResults.value = results;
       showSearchResults.value = true;
     } catch {
-      searchResults.value = [];
+      if (requestId === searchRequestId) {
+        searchResults.value = [];
+      }
     } finally {
-      searching.value = false;
+      if (searchAbortController === abortController) {
+        searchAbortController = null;
+      }
+      if (requestId === searchRequestId) {
+        searching.value = false;
+      }
     }
   }, 300);
 }
@@ -112,7 +152,13 @@ function onDocClick(e: MouseEvent): void {
 }
 
 onMounted(() => document.addEventListener('mousedown', onDocClick, true));
-onBeforeUnmount(() => document.removeEventListener('mousedown', onDocClick, true));
+onBeforeUnmount(() => {
+  document.removeEventListener('mousedown', onDocClick, true);
+  if (searchTimer) clearTimeout(searchTimer);
+  searchAbortController?.abort();
+  searchAbortController = null;
+  searchRequestId += 1;
+});
 
 /** 当前路径面包屑 */
 const pathSegments = computed(() => {
@@ -123,10 +169,15 @@ const pathSegments = computed(() => {
 /** 监听活跃连接变化 */
 watch(
   () => connStore.activeConnId,
-  (newId) => {
-    if (newId) {
-      loadRoot();
-    }
+  () => {
+    if (searchTimer) clearTimeout(searchTimer);
+    searchAbortController?.abort();
+    searchAbortController = null;
+    searchRequestId += 1;
+    searchQuery.value = '';
+    searchResults.value = [];
+    showSearchResults.value = false;
+    searching.value = false;
   },
 );
 
@@ -325,6 +376,14 @@ defineExpose({
           @nodeclick="handleNodeClick"
           @nodecontextmenu="handleNodeContextMenu"
         />
+        <button
+          v-if="hasMoreRoot"
+          class="tree-panel__load-more-root"
+          :disabled="rootLoadingMore"
+          @click.stop="loadMoreRoot"
+        >
+          {{ rootLoadingMore ? '加载中…' : '加载更多根节点' }}
+        </button>
       </div>
     </div>
 
@@ -508,6 +567,27 @@ defineExpose({
 
 .tree-panel__tree {
   padding: var(--space-1) 0;
+}
+
+.tree-panel__load-more-root {
+  display: block;
+  width: calc(100% - var(--space-4));
+  margin: var(--space-2);
+  padding: var(--space-2);
+  color: var(--accent-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.tree-panel__load-more-root:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.tree-panel__load-more-root:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 
 /* === 最近访问 === */

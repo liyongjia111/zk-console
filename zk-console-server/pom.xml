@@ -163,7 +163,10 @@
                                       tofile="${project.build.directory}/scripts/start.bat"
                                       encoding="UTF-8"
                                       outputencoding="GBK"/>
-                                <fixcrlf file="${project.build.directory}/scripts/start.bat" eol="crlf"/>
+                                <fixcrlf file="${project.build.directory}/scripts/start.bat"
+                                         eol="crlf"
+                                         encoding="GBK"
+                                         outputencoding="GBK"/>
                             </target>
                         </configuration>
                     </execution>

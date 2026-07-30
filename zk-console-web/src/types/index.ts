@@ -136,6 +136,7 @@ export interface CreateNodeRequest {
 /** 更新节点数据请求 */
 export interface UpdateNodeDataRequest {
   data: string;
+  format: 'text' | 'base64';
 }
 
 /** 右键菜单项 */

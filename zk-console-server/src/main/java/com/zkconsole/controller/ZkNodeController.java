@@ -6,6 +6,8 @@ import com.zkconsole.service.ZkNodeService;
 import org.apache.curator.framework.CuratorFramework;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.List;
+
 /**
  * ZooKeeper 节点操作控制器
  */
@@ -29,8 +31,8 @@ public class ZkNodeController {
             @PathVariable String connectionId,
             @RequestParam(defaultValue = "/") String path,
             @RequestParam(defaultValue = "false") boolean recursive,
-            @RequestParam(defaultValue = "-1") int offset,
-            @RequestParam(defaultValue = "-1") int limit,
+            @RequestParam(defaultValue = "0") int offset,
+            @RequestParam(defaultValue = "200") int limit,
             @RequestParam(required = false) String after) throws Exception {
 
         CuratorFramework curator = zkConnectionService.getConnection(connectionId);
@@ -108,7 +110,7 @@ public class ZkNodeController {
 
     /** 搜索节点（限深限量，可指定起始路径） */
     @GetMapping("/search")
-    public ApiResponse<java.util.List<ZkNodeVO>> search(
+    public ApiResponse<List<ZkNodeVO>> search(
             @PathVariable String connectionId,
             @RequestParam String q,
             @RequestParam(defaultValue = "/") String path,
@@ -116,36 +118,13 @@ public class ZkNodeController {
             @RequestParam(defaultValue = "50") int maxResults) throws Exception {
 
         CuratorFramework curator = zkConnectionService.getConnection(connectionId);
-        java.util.List<ZkNodeVO> results = new java.util.ArrayList<>();
-        searchRecursive(curator, path, q.toLowerCase(), 0, maxDepth, maxResults, results);
+        List<ZkNodeVO> results = zkNodeService.searchNodes(
+                curator,
+                path,
+                q,
+                maxDepth,
+                maxResults
+        );
         return ApiResponse.success(results);
-    }
-
-    private void searchRecursive(CuratorFramework curator, String path, String query,
-                                  int depth, int maxDepth, int maxResults,
-                                  java.util.List<ZkNodeVO> results) throws Exception {
-        if (depth > maxDepth || results.size() >= maxResults) return;
-
-        java.util.List<String> children;
-        try {
-            children = curator.getChildren().forPath(path);
-        } catch (Exception e) {
-            return;
-        }
-
-        for (String name : children) {
-            if (results.size() >= maxResults) return;
-            String childPath = path.endsWith("/") ? path + name : path + "/" + name;
-            if (name.toLowerCase().contains(query) || childPath.toLowerCase().contains(query)) {
-                var stat = curator.checkExists().forPath(childPath);
-                results.add(ZkNodeVO.builder()
-                        .name(name).path(childPath)
-                        .hasChildren(stat != null && stat.getNumChildren() > 0)
-                        .stat(null).build());
-            }
-            if (depth < maxDepth) {
-                searchRecursive(curator, childPath, query, depth + 1, maxDepth, maxResults, results);
-            }
-        }
     }
 }

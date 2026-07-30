@@ -13,9 +13,15 @@ import type {
 export async function createConnection(
   req: CreateConnectionRequest,
 ): Promise<CreateConnectionResponse> {
+  const connectionTimeout = Math.min(
+    60_000,
+    Math.max(1_000, req.connectionTimeoutMs ?? 15_000),
+  );
   const { data } = await apiClient.post<ApiResponse<CreateConnectionResponse>>(
     '/connections',
     req,
+    // HTTP 超时必须略大于后端 ZooKeeper 连接预算，避免后端成功后前端误判失败。
+    { timeout: connectionTimeout + 5_000 },
   );
   return data.data;
 }

@@ -9,6 +9,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
+import java.util.NoSuchElementException;
+
 /**
  * 全局异常处理器
  * 将 ZK 异常转换为合适的 HTTP 状态码和统一响应格式
@@ -25,7 +27,7 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Void>> handleConnectionLoss(KeeperException.ConnectionLossException e) {
         log.warn("ZK 连接丢失: {}", e.getMessage());
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
-                .body(ApiResponse.error("ZooKeeper 连接丢失: " + e.getMessage()));
+                .body(ApiResponse.error("ZooKeeper 连接丢失"));
     }
 
     /**
@@ -35,7 +37,7 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Void>> handleSessionExpired(KeeperException.SessionExpiredException e) {
         log.warn("ZK 会话过期: {}", e.getMessage());
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
-                .body(ApiResponse.error("ZooKeeper 会话已过期: " + e.getMessage()));
+                .body(ApiResponse.error("ZooKeeper 会话已过期"));
     }
 
     /**
@@ -85,7 +87,31 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Void>> handleKeeperException(KeeperException e) {
         log.error("ZK 操作异常: {}", e.getMessage(), e);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(ApiResponse.error("ZooKeeper 操作失败: " + e.getMessage()));
+                .body(ApiResponse.error("ZooKeeper 操作失败"));
+    }
+
+    /** 请求参数不合法 */
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<ApiResponse<Void>> handleIllegalArgument(IllegalArgumentException e) {
+        log.warn("请求参数不合法: {}", e.getMessage());
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .body(ApiResponse.error(e.getMessage()));
+    }
+
+    /** 请求的连接不存在 */
+    @ExceptionHandler(NoSuchElementException.class)
+    public ResponseEntity<ApiResponse<Void>> handleNotFound(NoSuchElementException e) {
+        log.warn("资源不存在: {}", e.getMessage());
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(ApiResponse.error(e.getMessage()));
+    }
+
+    /** 服务资源已达到安全上限 */
+    @ExceptionHandler(IllegalStateException.class)
+    public ResponseEntity<ApiResponse<Void>> handleIllegalState(IllegalStateException e) {
+        log.warn("服务状态不允许当前操作: {}", e.getMessage());
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .body(ApiResponse.error(e.getMessage()));
     }
 
     /**
@@ -95,7 +121,7 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Void>> handleRuntimeException(RuntimeException e) {
         log.error("运行时异常: {}", e.getMessage(), e);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(ApiResponse.error(e.getMessage()));
+                .body(ApiResponse.error("请求处理失败"));
     }
 
     /**

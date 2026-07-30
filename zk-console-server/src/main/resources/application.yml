@@ -1,5 +1,11 @@
 server:
+  # 管控接口默认仅允许本机访问；如确需远程访问，应在可信网络中显式覆盖并增加外部认证。
+  address: 127.0.0.1
   port: 2188
+  undertow:
+    # ZooKeeper 单节点数据上限约 1 MiB，限制 HTTP 请求体可避免无界内存占用。
+    max-http-post-size: 2MB
+    max-parameters: 100
 
 spring:
   application:
@@ -7,6 +13,7 @@ spring:
 
 # ZooKeeper 默认连接配置（可选，前端传参覆盖）
 zookeeper:
+  max-connections: 20
   default:
     session-timeout-ms: 60000
     connection-timeout-ms: 15000

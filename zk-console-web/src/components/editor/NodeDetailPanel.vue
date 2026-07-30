@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, defineAsyncComponent, onBeforeUnmount } from 'vue';
 import { useZkTree } from '@/composables/useZkTree';
 import NodeMeta from './NodeMeta.vue';
-import NodeDataEditor from './NodeDataEditor.vue';
 import CreateNodeForm from './CreateNodeForm.vue';
 import { useZkTreeStore } from '@/stores/zkTree';
+
+const NodeDataEditor = defineAsyncComponent(() => import('./NodeDataEditor.vue'));
 
 const {
   selectedNode,
@@ -32,6 +33,7 @@ const editorFormatted = ref(false);
 const deleteRecursive = ref(false);
 /** JSON 校验错误（格式语法问题） */
 const jsonError = ref('');
+let validationTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** 校验 JSON 语法，返回错误信息（含行列号） */
 function validateJson(json: string): string {
@@ -123,8 +125,14 @@ function handleFormatToggle(): void {
 /** 编辑器内容变化时实时校验 */
 function onEditorChange(val: string): void {
   editorData.value = val;
+  if (validationTimer) clearTimeout(validationTimer);
+  jsonError.value = '';
   if (isJsonLike.value) {
-    jsonError.value = validateJson(val);
+    validationTimer = setTimeout(() => {
+      if (editorData.value === val) {
+        jsonError.value = validateJson(val);
+      }
+    }, 250);
   }
 }
 
@@ -132,6 +140,10 @@ function onEditorChange(val: string): void {
 watch(
   [selectedNode, selectedNodeData],
   () => {
+    if (validationTimer) {
+      clearTimeout(validationTimer);
+      validationTimer = null;
+    }
     editorData.value = '';
     editorFormatted.value = false;
     saveError.value = '';
@@ -139,6 +151,11 @@ watch(
     isEditing.value = false;
   },
 );
+
+onBeforeUnmount(() => {
+  if (validationTimer) clearTimeout(validationTimer);
+});
+
 /** 保存数据 */
 async function handleSave(): Promise<void> {
   if (!selectedNode.value || !isDirty.value) return;
@@ -164,7 +181,8 @@ async function doSave(): Promise<void> {
   jsonError.value = '';
 
   try {
-    await updateNodeData(selectedNode.value!.path, editorData.value);
+    const format = selectedNodeData.value?.format === 'base64' ? 'base64' : 'text';
+    await updateNodeData(selectedNode.value!.path, editorData.value, format);
     await refreshNodeData();
     isEditing.value = false;
   } catch (err: unknown) {
@@ -351,7 +369,7 @@ function toggleCreateForm(): void {
             </div>
             <NodeDataEditor
               :model-value="editorData"
-              :format="selectedNodeData.format"
+              :format="isJsonLike ? 'json' : selectedNodeData.format"
               @update:model-value="onEditorChange"
             />
             <div class="detail-panel__editor-footer">

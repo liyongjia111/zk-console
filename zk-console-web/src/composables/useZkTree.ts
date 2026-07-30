@@ -21,6 +21,8 @@ export function useZkTree() {
 
   /** 当前连接的根节点 */
   const rootNodes = computed(() => currentTree.value?.rootNodes ?? []);
+  const hasMoreRoot = computed(() => currentTree.value?.hasMoreRoot ?? false);
+  const rootLoadingMore = computed(() => currentTree.value?.rootLoadingMore ?? false);
 
   /** 当前选中的节点 */
   const selectedNode = computed(() => currentTree.value?.selectedNode ?? null);
@@ -69,6 +71,13 @@ export function useZkTree() {
     }
   }
 
+  /** 加载更多根节点 */
+  async function loadMoreRoot(): Promise<void> {
+    const connId = ensureConnId();
+    if (!connId) return;
+    await treeStore.loadMoreRootNodes(connId);
+  }
+
   /** 懒加载子节点 */
   async function expandNode(node: ZkTreeNode): Promise<void> {
     const connId = ensureConnId();
@@ -114,13 +123,10 @@ export function useZkTree() {
       ? parentNode.children.findIndex((n) => n.path === path)
       : tree.rootNodes.findIndex((n) => n.path === path);
 
-    const selector = `.tree-item__name[title="${path.replace(/"/g, '\\"')}"]`;
-
     // 1) 如果目标在虚拟滚动容器中，先滚到对应位置让虚拟渲染出该行
     if (targetIndex >= 0 && parentNode) {
       // 找到父节点对应的 DOM，然后找其虚拟容器
-      const parentSelector = `.tree-item__name[title="${parentPath.replace(/"/g, '\\"')}"]`;
-      const parentEl = document.querySelector(parentSelector);
+      const parentEl = findRenderedNodeName(parentPath);
       const parentTreeItem = parentEl?.closest('.tree-item');
       const virtualContainer = parentTreeItem?.parentElement?.querySelector('.tree-item__virtual-container') as HTMLElement | null;
 
@@ -136,7 +142,7 @@ export function useZkTree() {
     }
 
     // 2) 从 DOM 精确定位并居中
-    const el = document.querySelector(selector);
+    const el = findRenderedNodeName(path);
     const treeItem = el?.closest('.tree-item') as HTMLElement | null;
     if (!treeItem) return;
 
@@ -148,6 +154,17 @@ export function useZkTree() {
       const tcCenter = (tcRect.top + tcRect.bottom) / 2;
       treeContent.scrollBy({ top: itemCenter - tcCenter, behavior: 'smooth' });
     }
+  }
+
+  /** 按属性值比较查找已渲染节点，避免节点路径进入 CSS 选择器。 */
+  function findRenderedNodeName(path: string): HTMLElement | null {
+    const elements = document.querySelectorAll<HTMLElement>('.tree-item__name[title]');
+    for (const element of elements) {
+      if (element.getAttribute('title') === path) {
+        return element;
+      }
+    }
+    return null;
   }
 
   /** 递归在树中查找节点 */
@@ -199,10 +216,14 @@ export function useZkTree() {
   }
 
   /** 更新节点数据 */
-  async function updateNodeData(path: string, data: string): Promise<void> {
+  async function updateNodeData(
+    path: string,
+    data: string,
+    format: 'text' | 'base64',
+  ): Promise<void> {
     const connId = ensureConnId();
     if (!connId) return;
-    await treeStore.updateNodeDataAction(connId, path, data);
+    await treeStore.updateNodeDataAction(connId, path, data, format);
   }
 
   /** 删除节点 */
@@ -218,6 +239,8 @@ export function useZkTree() {
   return {
     // 响应式状态
     rootNodes,
+    hasMoreRoot,
+    rootLoadingMore,
     selectedNode,
     selectedNodeData,
     treeLoading,
@@ -225,6 +248,7 @@ export function useZkTree() {
     loading,
     // 操作
     loadRoot,
+    loadMoreRoot,
     expandNode,
     loadMoreChildren,
     selectNode,

@@ -11,11 +11,12 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
 import java.io.IOException;
 import java.util.*;
-import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 连接状态 WebSocket 处理器
@@ -26,7 +27,8 @@ import java.util.concurrent.CopyOnWriteArraySet;
 public class StatusWebSocketHandler extends TextWebSocketHandler {
 
     private static final Logger log = LoggerFactory.getLogger(StatusWebSocketHandler.class);
-    private final Set<WebSocketSession> sessions = new CopyOnWriteArraySet<>();
+    private static final int MAX_SESSIONS = 50;
+    private final Map<String, WebSocketSession> sessions = new ConcurrentHashMap<>();
     private final ZkConnectionService connectionService;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -38,17 +40,36 @@ public class StatusWebSocketHandler extends TextWebSocketHandler {
     }
 
     @Override
-    public void afterConnectionEstablished(WebSocketSession session) {
-        sessions.add(session);
+    public synchronized void afterConnectionEstablished(WebSocketSession session) {
+        if (sessions.size() >= MAX_SESSIONS) {
+            closeQuietly(session, CloseStatus.POLICY_VIOLATION);
+            log.warn("WebSocket 会话数已达到安全上限: {}", MAX_SESSIONS);
+            return;
+        }
+        WebSocketSession protectedSession =
+                new ConcurrentWebSocketSessionDecorator(session, 5_000, 64 * 1_024);
+        sessions.put(session.getId(), protectedSession);
         log.info("WebSocket 连接建立: {}", session.getId());
         // 立即发送当前状态
-        pushCurrentState(session);
+        if (!pushCurrentState(protectedSession)) {
+            sessions.remove(session.getId());
+            closeQuietly(protectedSession, CloseStatus.SERVER_ERROR);
+        }
     }
 
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
-        sessions.remove(session);
+        sessions.remove(session.getId());
         log.info("WebSocket 连接关闭: {}", session.getId());
+    }
+
+    @Override
+    public void handleTransportError(WebSocketSession session, Throwable exception) throws Exception {
+        sessions.remove(session.getId());
+        if (session.isOpen()) {
+            session.close(CloseStatus.SERVER_ERROR);
+        }
+        log.warn("WebSocket 传输异常，已释放会话 {}: {}", session.getId(), exception.getMessage());
     }
 
     /** 定时广播状态（每 1 秒） */
@@ -82,13 +103,17 @@ public class StatusWebSocketHandler extends TextWebSocketHandler {
         try {
             String json = objectMapper.writeValueAsString(connections);
             TextMessage message = new TextMessage(json);
-            for (WebSocketSession session : sessions) {
+            for (WebSocketSession session : sessions.values()) {
                 if (session.isOpen()) {
                     try {
                         session.sendMessage(message);
-                    } catch (IOException e) {
+                    } catch (IOException | IllegalStateException e) {
+                        sessions.remove(session.getId());
+                        closeQuietly(session, CloseStatus.SERVER_ERROR);
                         log.warn("发送 WebSocket 消息失败: {}", e.getMessage());
                     }
+                } else {
+                    sessions.remove(session.getId());
                 }
             }
         } catch (Exception e) {
@@ -107,13 +132,25 @@ public class StatusWebSocketHandler extends TextWebSocketHandler {
     }
 
     /** 向单个客户端推送当前状态 */
-    private void pushCurrentState(WebSocketSession session) {
+    private boolean pushCurrentState(WebSocketSession session) {
         try {
             List<ConnectionVO> connections = connectionService.listAll();
             String json = objectMapper.writeValueAsString(connections);
             session.sendMessage(new TextMessage(json));
-        } catch (IOException e) {
+            return true;
+        } catch (IOException | IllegalStateException e) {
             log.warn("推送初始状态失败: {}", e.getMessage());
+            return false;
+        }
+    }
+
+    private void closeQuietly(WebSocketSession session, CloseStatus status) {
+        try {
+            if (session.isOpen()) {
+                session.close(status);
+            }
+        } catch (IOException ignored) {
+            // 会话已失效，无需继续处理
         }
     }
 }

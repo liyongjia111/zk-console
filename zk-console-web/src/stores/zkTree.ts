@@ -8,6 +8,11 @@ import { useConnectionStore } from '@/stores/connection';
 /** 每个连接的树数据 */
 interface ConnectionTreeData {
   rootNodes: ZkTreeNode[];
+  rootTotal: number;
+  rootCursor: string | null;
+  hasMoreRoot: boolean;
+  rootLoadingMore: boolean;
+  rootRequestId: number;
   selectedNode: ZkTreeNode | null;
   selectedNodeData: ZkNodeData | null;
   loading: boolean;
@@ -144,6 +149,11 @@ export const useZkTreeStore = defineStore('zkTree', () => {
     if (!treeMap.value[connId]) {
       treeMap.value[connId] = {
         rootNodes: [],
+        rootTotal: 0,
+        rootCursor: null,
+        hasMoreRoot: false,
+        rootLoadingMore: false,
+        rootRequestId: 0,
         selectedNode: null,
         selectedNodeData: null,
         loading: false,
@@ -207,9 +217,12 @@ export const useZkTreeStore = defineStore('zkTree', () => {
   /** 加载根节点 */
   async function loadRootNodes(connId: string): Promise<void> {
     const tree = ensureTree(connId);
+    const requestId = ++tree.rootRequestId;
     tree.loading = true;
+    tree.rootLoadingMore = false;
     try {
-      const res = await zkApi.getChildren(connId, '/', false);
+      const res = await zkApi.getChildren(connId, '/', false, 0, VIRTUAL_PAGE_SIZE);
+      if (requestId !== tree.rootRequestId) return;
       tree.rootNodes = res.nodes
         .map((n) => ({
           ...n,
@@ -217,13 +230,57 @@ export const useZkTreeStore = defineStore('zkTree', () => {
           loading: false,
           children: [],
         }));
+      tree.rootTotal = res.total;
+      tree.rootCursor = res.nextCursor
+        ?? (res.nodes.length > 0 ? res.nodes[res.nodes.length - 1].name : null);
+      tree.hasMoreRoot = res.hasMore ?? (res.nodes.length < res.total);
     } finally {
-      tree.loading = false;
+      if (requestId === tree.rootRequestId) {
+        tree.loading = false;
+      }
     }
   }
 
   /** 虚拟滚动阈值：超过此数量的子节点启用分页加载 */
   const VIRTUAL_PAGE_SIZE = 200;
+
+  /** 分页加载更多根节点，避免一次请求触发大量 ZooKeeper 状态查询。 */
+  async function loadMoreRootNodes(connId: string): Promise<void> {
+    const tree = ensureTree(connId);
+    if (!tree.hasMoreRoot || tree.rootLoadingMore) return;
+    const requestId = tree.rootRequestId;
+    tree.rootLoadingMore = true;
+    try {
+      const offset = tree.rootNodes.length;
+      const res = await zkApi.getChildren(
+        connId,
+        '/',
+        false,
+        offset,
+        VIRTUAL_PAGE_SIZE,
+        tree.rootCursor,
+      );
+      if (requestId !== tree.rootRequestId) return;
+      const existingPaths = new Set(tree.rootNodes.map((node) => node.path));
+      const newNodes = res.nodes
+        .filter((node) => !existingPaths.has(node.path))
+        .map((node) => ({
+          ...node,
+          expanded: false,
+          loading: false,
+          children: [],
+        }));
+      tree.rootNodes = [...tree.rootNodes, ...newNodes];
+      tree.rootTotal = res.total;
+      tree.rootCursor = res.nextCursor
+        ?? (res.nodes.length > 0 ? res.nodes[res.nodes.length - 1].name : tree.rootCursor);
+      tree.hasMoreRoot = res.hasMore ?? (tree.rootNodes.length < res.total);
+    } finally {
+      if (requestId === tree.rootRequestId) {
+        tree.rootLoadingMore = false;
+      }
+    }
+  }
 
   /** 懒加载子节点（首次展开，加载第一页） */
   async function loadChildren(connId: string, node: ZkTreeNode): Promise<void> {
@@ -372,6 +429,13 @@ export const useZkTreeStore = defineStore('zkTree', () => {
             await loadRootNodes(connId);
             currentNodes = tree.rootNodes;
           }
+          while (!found && tree.hasMoreRoot) {
+            const previousCount = tree.rootNodes.length;
+            await loadMoreRootNodes(connId);
+            found = tree.rootNodes.find((candidate) => candidate.path === accumulatedPath);
+            if (tree.rootNodes.length <= previousCount) break;
+          }
+          currentNodes = tree.rootNodes;
         } else {
           const parentNode = findNodeByPath(tree.rootNodes, parentPath);
           if (parentNode) {
@@ -461,6 +525,11 @@ export const useZkTreeStore = defineStore('zkTree', () => {
             loading: false,
             children: [],
           }));
+        node.childrenTotal = res.total;
+        node.childrenOffset = res.nodes.length;
+        node.childrenCursor = res.nextCursor
+          ?? (res.nodes.length > 0 ? res.nodes[res.nodes.length - 1].name : null);
+        node.hasMoreChildren = res.hasMore ?? (res.nodes.length < res.total);
       }
       node.hasChildren = res.nodes.length > 0;
     } catch (error: unknown) {
@@ -517,8 +586,9 @@ export const useZkTreeStore = defineStore('zkTree', () => {
     connId: string,
     path: string,
     data: string,
+    format: 'text' | 'base64',
   ): Promise<void> {
-    await zkApi.updateNodeData(connId, path, { data });
+    await zkApi.updateNodeData(connId, path, { data, format });
   }
 
   /** 删除节点 */
@@ -562,6 +632,7 @@ export const useZkTreeStore = defineStore('zkTree', () => {
     ensureTree,
     getTree,
     loadRootNodes,
+    loadMoreRootNodes,
     loadChildren,
     loadMoreChildren,
     toggleNode,

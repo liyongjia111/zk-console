@@ -23,7 +23,9 @@ apiClient.interceptors.response.use(
       (error.response?.data as { message?: string })?.message ??
       error.message ??
       '请求失败';
-    console.error(`[API Error] ${message}`);
+    if (!axios.isCancel(error)) {
+      console.error(`[API Error] ${message}`);
+    }
     return Promise.reject(error);
   },
 );

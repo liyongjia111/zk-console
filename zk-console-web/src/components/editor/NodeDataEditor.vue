@@ -18,6 +18,8 @@ const editorContainer = ref<HTMLElement | null>(null);
 let editorView: EditorView | null = null;
 /** 是否在程序化更新中，防止循环 */
 let isInternalUpdate = false;
+/** 跳过编辑器刚刚主动发出的同值回写，避免每次输入再次复制全文。 */
+let lastEmittedValue: string | null = null;
 
 /** 判断格式并返回对应的扩展 */
 function getExtensions(): Extension[] {
@@ -60,6 +62,7 @@ function getExtensions(): Extension[] {
     EditorView.updateListener.of((update) => {
       if (update.docChanged && !isInternalUpdate) {
         const value = update.state.doc.toString();
+        lastEmittedValue = value;
         emit('update:modelValue', value);
       }
     }),
@@ -101,20 +104,28 @@ function setEditorContent(value: string): void {
   if (current === value) return;
 
   isInternalUpdate = true;
-  editorView.dispatch({
-    changes: {
-      from: 0,
-      to: editorView.state.doc.length,
-      insert: value,
-    },
-  });
-  isInternalUpdate = false;
+  try {
+    editorView.dispatch({
+      changes: {
+        from: 0,
+        to: editorView.state.doc.length,
+        insert: value,
+      },
+    });
+  } finally {
+    isInternalUpdate = false;
+  }
 }
 
 /** 监听 modelValue 变化 */
 watch(
   () => props.modelValue,
   (newVal) => {
+    if (newVal === lastEmittedValue) {
+      lastEmittedValue = null;
+      return;
+    }
+    lastEmittedValue = null;
     setEditorContent(newVal);
   },
 );

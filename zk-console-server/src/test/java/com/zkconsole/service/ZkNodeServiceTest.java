@@ -1,12 +1,15 @@
 package com.zkconsole.service;
 
 import com.zkconsole.model.ChildrenResult;
+import com.zkconsole.model.CreateNodeRequest;
 import com.zkconsole.model.NodeDataResult;
+import com.zkconsole.model.UpdateDataRequest;
 import com.zkconsole.model.ZkNodeVO;
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.framework.api.ExistsBuilder;
 import org.apache.curator.framework.api.GetDataBuilder;
 import org.apache.curator.framework.api.GetChildrenBuilder;
+import org.apache.curator.framework.api.SetDataBuilder;
 import org.apache.curator.framework.api.WatchPathable;
 import org.apache.zookeeper.KeeperException;
 import org.apache.zookeeper.data.Stat;
@@ -16,8 +19,10 @@ import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -130,6 +135,22 @@ class ZkNodeServiceTest {
     }
 
     @Test
+    void 递归查询应在处理超大子列表前拒绝() {
+        List<String> oversizedChildren = java.util.stream.IntStream.range(0, 5_001)
+                .mapToObj(index -> "node-" + index)
+                .toList();
+        CuratorFramework curator = mockChildrenCurator(Map.of(
+                "/", List.of("parent"),
+                "/parent", oversizedChildren
+        ));
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> service.getChildren(curator, "/", true, 0, -1)
+        );
+    }
+
+    @Test
     void null数据应按空文本返回() throws Exception {
         NodeDataResult result = service.getData(mockCurator("/null", null), "/null");
 
@@ -161,6 +182,72 @@ class ZkNodeServiceTest {
         assertAll(
                 () -> assertEquals("AAEC", result.getData()),
                 () -> assertEquals("base64", result.getFormat())
+        );
+    }
+
+    @Test
+    void 非法UTF8字节不应被替换字符伪装成文本() throws Exception {
+        NodeDataResult result = service.getData(
+                mockCurator("/invalid-utf8", new byte[]{(byte) 0xC3, 0x28}),
+                "/invalid-utf8"
+        );
+
+        assertAll(
+                () -> assertEquals("wyg=", result.getData()),
+                () -> assertEquals("base64", result.getFormat())
+        );
+    }
+
+    @Test
+    void Base64数据更新时应还原原始字节() throws Exception {
+        AtomicReference<byte[]> written = new AtomicReference<>();
+
+        service.updateData(
+                mockSetDataCurator("/binary", written),
+                "/binary",
+                new UpdateDataRequest("AAEC", "base64")
+        );
+
+        assertArrayEquals(new byte[]{0, 1, 2}, written.get());
+    }
+
+    @Test
+    void 分页大小超过安全上限应在访问ZooKeeper前拒绝() {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> service.getChildren(null, "/", false, 0, ZkNodeService.MAX_PAGE_SIZE + 1)
+        );
+    }
+
+    @Test
+    void 搜索参数超过安全上限应在访问ZooKeeper前拒绝() {
+        assertAll(
+                () -> assertThrows(
+                        IllegalArgumentException.class,
+                        () -> service.searchNodes(null, "/", "node", ZkNodeService.MAX_SEARCH_DEPTH + 1, 10)
+                ),
+                () -> assertThrows(
+                        IllegalArgumentException.class,
+                        () -> service.searchNodes(null, "/", "node", 1, ZkNodeService.MAX_SEARCH_RESULTS + 1)
+                )
+        );
+    }
+
+    @Test
+    void 不应允许删除根节点或通过名称创建多级路径() {
+        assertAll(
+                () -> assertThrows(
+                        IllegalArgumentException.class,
+                        () -> service.deleteNode(null, "/", true)
+                ),
+                () -> assertThrows(
+                        IllegalArgumentException.class,
+                        () -> service.createNode(
+                                null,
+                                "/",
+                                new CreateNodeRequest("parent/child", "", "PERSISTENT")
+                        )
+                )
         );
     }
 
@@ -259,6 +346,28 @@ class ZkNodeServiceTest {
                     case "checkExists" -> existsBuilder;
                     default -> null;
                 }
+        );
+    }
+
+    private CuratorFramework mockSetDataCurator(
+            String expectedPath,
+            AtomicReference<byte[]> written
+    ) {
+        SetDataBuilder setDataBuilder = (SetDataBuilder) Proxy.newProxyInstance(
+                getClass().getClassLoader(),
+                new Class<?>[]{SetDataBuilder.class},
+                (proxy, method, args) -> {
+                    if ("forPath".equals(method.getName()) && expectedPath.equals(args[0])) {
+                        written.set((byte[]) args[1]);
+                        return new Stat();
+                    }
+                    return null;
+                }
+        );
+        return (CuratorFramework) Proxy.newProxyInstance(
+                getClass().getClassLoader(),
+                new Class<?>[]{CuratorFramework.class},
+                (proxy, method, args) -> "setData".equals(method.getName()) ? setDataBuilder : null
         );
     }
 

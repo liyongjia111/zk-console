@@ -14,8 +14,8 @@ export async function getChildren(
   connectionId: string,
   path: string = '/',
   recursive: boolean = false,
-  offset: number = -1,
-  limit: number = -1,
+  offset: number = 0,
+  limit: number = 200,
   after?: string | null,
 ): Promise<NodeListResponse> {
   const { data } = await apiClient.get<ApiResponse<NodeListResponse>>(
@@ -98,10 +98,11 @@ export async function searchNodes(
   path = '/',
   maxDepth = 5,
   maxResults = 50,
+  signal?: AbortSignal,
 ): Promise<{ name: string; path: string; hasChildren: boolean }[]> {
   const { data } = await apiClient.get<ApiResponse<{ name: string; path: string; hasChildren: boolean }[]>>(
     `/connections/${connectionId}/nodes/search`,
-    { params: { q, path, maxDepth, maxResults } },
+    { params: { q, path, maxDepth, maxResults }, signal },
   );
   return data.data;
 }

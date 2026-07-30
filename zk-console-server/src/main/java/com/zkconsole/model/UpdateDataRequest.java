@@ -16,4 +16,7 @@ public class UpdateDataRequest {
 
     /** 节点数据 */
     private String data;
+
+    /** 数据编码：text 或 base64 */
+    private String format;
 }

@@ -21,7 +21,7 @@ public class WebSocketConfig implements WebSocketConfigurer {
 
     @Override
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
-        registry.addHandler(statusHandler, "/ws/status")
-                .setAllowedOrigins("*");
+        // 不覆盖 Spring 的默认同源策略，阻止第三方网页建立管理通道。
+        registry.addHandler(statusHandler, "/ws/status");
     }
 }
