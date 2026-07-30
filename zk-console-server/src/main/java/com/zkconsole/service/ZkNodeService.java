@@ -46,16 +46,34 @@ public class ZkNodeService {
      */
     public ChildrenResult getChildren(CuratorFramework curator, String path, boolean recursive,
                                        int offset, int limit) throws Exception {
+        return getChildren(curator, path, recursive, offset, limit, null);
+    }
+
+    /**
+     * 获取子节点列表。提供 after 时使用名称游标分页，避免节点增删造成 offset 漂移。
+     *
+     * @param curator  Curator 客户端
+     * @param path     父节点路径
+     * @param recursive 是否递归展开
+     * @param offset   兼容旧客户端的分页偏移
+     * @param limit    每页大小（-1 表示不分页）
+     * @param after    上一页最后一个节点名称；null 表示使用 offset
+     * @return 子节点结果
+     */
+    public ChildrenResult getChildren(CuratorFramework curator, String path, boolean recursive,
+                                      int offset, int limit, String after) throws Exception {
         List<String> childNames = curator.getChildren().forPath(path);
         // 分页前完成大小写无关的全局排序，保证不同分页拼接后顺序稳定
         childNames.sort(NODE_NAME_COMPARATOR);
         int total = childNames.size();
 
-        // 分页截取
+        // 新客户端使用名称游标；旧客户端继续使用 offset，保持接口兼容
         int effectiveOffset = offset >= 0 ? offset : 0;
         int effectiveLimit = limit > 0 ? limit : total;
-        int fromIndex = Math.min(effectiveOffset, total);
-        int toIndex = Math.min(effectiveOffset + effectiveLimit, total);
+        int fromIndex = after != null
+                ? findFirstNameAfter(childNames, after)
+                : Math.min(effectiveOffset, total);
+        int toIndex = (int) Math.min((long) fromIndex + effectiveLimit, total);
         List<String> pageNames = childNames.subList(fromIndex, toIndex);
 
         // 构建当前页节点（仅对当前页做 checkExists，避免 O(n) ZK 调用）
@@ -79,13 +97,37 @@ public class ZkNodeService {
             nodes = expandRecursive(curator, nodes);
         }
 
+        boolean hasMore = toIndex < total;
+        String nextCursor = hasMore && !pageNames.isEmpty()
+                ? pageNames.get(pageNames.size() - 1)
+                : null;
+
         return ChildrenResult.builder()
                 .path(path)
                 .nodes(nodes)
                 .total(total)
-                .offset(effectiveOffset)
+                .offset(fromIndex)
                 .limit(effectiveLimit)
+                .nextCursor(nextCursor)
+                .hasMore(hasMore)
                 .build();
+    }
+
+    /**
+     * 二分查找排序列表中严格位于游标之后的第一个节点。
+     */
+    private int findFirstNameAfter(List<String> childNames, String after) {
+        int low = 0;
+        int high = childNames.size();
+        while (low < high) {
+            int middle = low + (high - low) / 2;
+            if (NODE_NAME_COMPARATOR.compare(childNames.get(middle), after) <= 0) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        return low;
     }
 
     /**

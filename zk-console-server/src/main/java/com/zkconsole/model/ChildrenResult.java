@@ -30,4 +30,10 @@ public class ChildrenResult {
 
     /** 每页大小 */
     private int limit;
+
+    /** 下一页名称游标；无后续数据时为 null */
+    private String nextCursor;
+
+    /** 是否仍有后续子节点 */
+    private boolean hasMore;
 }

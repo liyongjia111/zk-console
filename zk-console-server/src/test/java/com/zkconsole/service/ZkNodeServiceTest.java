@@ -15,9 +15,11 @@ import org.junit.jupiter.api.Test;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -40,6 +42,90 @@ class ZkNodeServiceTest {
         assertEquals(
                 List.of("alpha", "ALPHA", "beta", "BETA", "bravo", "Bravo"),
                 actualNames
+        );
+    }
+
+    @Test
+    void 名称游标不应因前序节点新增而返回重复节点() throws Exception {
+        ChildrenResult firstPage = service.getChildren(
+                mockChildrenCurator(List.of("alpha", "beta", "delta")),
+                "/",
+                false,
+                0,
+                2,
+                null
+        );
+        ChildrenResult secondPage = service.getChildren(
+                mockChildrenCurator(List.of("aardvark", "alpha", "beta", "delta")),
+                "/",
+                false,
+                2,
+                2,
+                firstPage.getNextCursor()
+        );
+
+        assertAll(
+                () -> assertEquals(List.of("alpha", "beta"), nodeNames(firstPage)),
+                () -> assertEquals("beta", firstPage.getNextCursor()),
+                () -> assertEquals(List.of("delta"), nodeNames(secondPage)),
+                () -> assertFalse(secondPage.isHasMore())
+        );
+    }
+
+    @Test
+    void 名称游标不应因前序节点删除而遗漏后续节点() throws Exception {
+        ChildrenResult firstPage = service.getChildren(
+                mockChildrenCurator(List.of("alpha", "beta", "delta", "echo")),
+                "/",
+                false,
+                0,
+                2,
+                null
+        );
+        ChildrenResult secondPage = service.getChildren(
+                mockChildrenCurator(List.of("beta", "delta", "echo")),
+                "/",
+                false,
+                2,
+                2,
+                firstPage.getNextCursor()
+        );
+
+        assertEquals(List.of("delta", "echo"), nodeNames(secondPage));
+    }
+
+    @Test
+    void 名称游标应保留仅大小写不同的相邻节点() throws Exception {
+        CuratorFramework curator = mockChildrenCurator(List.of("beta", "ALPHA", "alpha"));
+
+        ChildrenResult firstPage = service.getChildren(curator, "/", false, 0, 1, null);
+        ChildrenResult secondPage = service.getChildren(
+                curator,
+                "/",
+                false,
+                1,
+                1,
+                firstPage.getNextCursor()
+        );
+
+        assertAll(
+                () -> assertEquals(List.of("alpha"), nodeNames(firstPage)),
+                () -> assertEquals(List.of("ALPHA"), nodeNames(secondPage))
+        );
+    }
+
+    @Test
+    void 递归子节点也应按名称忽略大小写排序() throws Exception {
+        CuratorFramework curator = mockChildrenCurator(Map.of(
+                "/", List.of("parent"),
+                "/parent", List.of("BETA", "alpha", "ALPHA")
+        ));
+
+        ChildrenResult result = service.getChildren(curator, "/", true, 0, -1);
+
+        assertEquals(
+                List.of("parent", "alpha", "ALPHA", "BETA"),
+                nodeNames(result)
         );
     }
 
@@ -139,16 +225,31 @@ class ZkNodeServiceTest {
     }
 
     private CuratorFramework mockChildrenCurator(List<String> childNames) {
+        return mockChildrenCurator(Map.of("/", childNames));
+    }
+
+    private CuratorFramework mockChildrenCurator(Map<String, List<String>> childrenByPath) {
         GetChildrenBuilder getChildrenBuilder = (GetChildrenBuilder) Proxy.newProxyInstance(
                 getClass().getClassLoader(),
                 new Class<?>[]{GetChildrenBuilder.class},
-                (proxy, method, args) ->
-                        "forPath".equals(method.getName()) ? new ArrayList<>(childNames) : null
+                (proxy, method, args) -> {
+                    if (!"forPath".equals(method.getName())) {
+                        return null;
+                    }
+                    return new ArrayList<>(childrenByPath.getOrDefault(args[0], List.of()));
+                }
         );
         ExistsBuilder existsBuilder = (ExistsBuilder) Proxy.newProxyInstance(
                 getClass().getClassLoader(),
                 new Class<?>[]{ExistsBuilder.class},
-                (proxy, method, args) -> "forPath".equals(method.getName()) ? new Stat() : null
+                (proxy, method, args) -> {
+                    if (!"forPath".equals(method.getName())) {
+                        return null;
+                    }
+                    Stat stat = new Stat();
+                    stat.setNumChildren(childrenByPath.getOrDefault(args[0], List.of()).size());
+                    return stat;
+                }
         );
         return (CuratorFramework) Proxy.newProxyInstance(
                 getClass().getClassLoader(),
@@ -159,5 +260,9 @@ class ZkNodeServiceTest {
                     default -> null;
                 }
         );
+    }
+
+    private List<String> nodeNames(ChildrenResult result) {
+        return result.getNodes().stream().map(ZkNodeVO::getName).toList();
     }
 }

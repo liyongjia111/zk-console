@@ -54,7 +54,7 @@ const virtualizer = useVirtualizer(
 
 /** 将展开后的真实行高反馈给虚拟列表，避免固定 26px 导致后续节点覆盖 */
 function measureVirtualRow(element: Element | ComponentPublicInstance | null): void {
-  if (element instanceof Element) {
+  if (element === null || element instanceof Element) {
     virtualizer.value.measureElement(element);
   }
 }

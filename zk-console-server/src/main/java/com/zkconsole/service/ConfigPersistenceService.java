@@ -11,6 +11,10 @@ import org.springframework.stereotype.Service;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -27,12 +31,16 @@ public class ConfigPersistenceService {
     private final File configFile;
 
     public ConfigPersistenceService() {
-        String home = System.getProperty("user.home");
-        File dir = new File(home, ".zk-console");
-        if (!dir.exists()) {
-            dir.mkdirs();
+        this(Path.of(System.getProperty("user.home"), ".zk-console"));
+    }
+
+    ConfigPersistenceService(Path configDirectory) {
+        try {
+            Files.createDirectories(configDirectory);
+        } catch (IOException e) {
+            throw new IllegalStateException("无法创建连接配置目录: " + configDirectory, e);
         }
-        this.configFile = new File(dir, "connections.json");
+        this.configFile = configDirectory.resolve("connections.json").toFile();
     }
 
     @PostConstruct
@@ -66,18 +74,38 @@ public class ConfigPersistenceService {
         }
     }
 
-    /** 保存最近访问 */
-    public void saveRecent(String key, List<RecentNode> nodes) {
-        File file = new File(configFile.getParent(), "recent-" + key + ".json");
+    /** 串行、原子保存最近访问，避免并发请求互相覆盖出不完整 JSON */
+    public synchronized void saveRecent(String key, List<RecentNode> nodes) {
+        Path target = new File(configFile.getParent(), "recent-" + key + ".json").toPath();
+        Path temporary = null;
         try {
-            objectMapper.writerWithDefaultPrettyPrinter().writeValue(file, nodes);
+            temporary = Files.createTempFile(target.getParent(), target.getFileName() + "-", ".tmp");
+            objectMapper.writerWithDefaultPrettyPrinter().writeValue(temporary.toFile(), nodes);
+            try {
+                Files.move(
+                        temporary,
+                        target,
+                        StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING
+                );
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+            }
         } catch (IOException e) {
             log.error("保存最近访问失败: {}", key, e);
+        } finally {
+            if (temporary != null) {
+                try {
+                    Files.deleteIfExists(temporary);
+                } catch (IOException e) {
+                    log.warn("清理最近访问临时文件失败: {}", temporary, e);
+                }
+            }
         }
     }
 
     /** 加载最近访问 */
-    public List<RecentNode> loadRecent(String key) {
+    public synchronized List<RecentNode> loadRecent(String key) {
         File file = new File(configFile.getParent(), "recent-" + key + ".json");
         if (!file.exists()) return new ArrayList<>();
         try {

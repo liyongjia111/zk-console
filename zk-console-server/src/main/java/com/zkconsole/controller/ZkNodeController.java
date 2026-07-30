@@ -30,10 +30,18 @@ public class ZkNodeController {
             @RequestParam(defaultValue = "/") String path,
             @RequestParam(defaultValue = "false") boolean recursive,
             @RequestParam(defaultValue = "-1") int offset,
-            @RequestParam(defaultValue = "-1") int limit) throws Exception {
+            @RequestParam(defaultValue = "-1") int limit,
+            @RequestParam(required = false) String after) throws Exception {
 
         CuratorFramework curator = zkConnectionService.getConnection(connectionId);
-        ChildrenResult result = zkNodeService.getChildren(curator, path, recursive, offset, limit);
+        ChildrenResult result = zkNodeService.getChildren(
+                curator,
+                path,
+                recursive,
+                offset,
+                limit,
+                after
+        );
         return ApiResponse.success(result);
     }
 

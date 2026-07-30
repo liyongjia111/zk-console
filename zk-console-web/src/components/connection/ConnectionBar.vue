@@ -85,7 +85,7 @@ function statusColor(status: string): string {
       </svg>
     </button>
     <div class="conn-bar__tabs">
-      <button
+      <div
         v-for="conn in connections"
         :key="conn.id"
         class="conn-tab"
@@ -94,7 +94,12 @@ function statusColor(status: string): string {
           'conn-tab--disconnected': conn.status === 'disconnected',
         }"
         :data-tooltip="`${conn.address}:${conn.port}`"
+        role="tab"
+        tabindex="0"
+        :aria-selected="conn.id === activeConnId"
         @click="handleTabClick(conn.id, conn.status)"
+        @keydown.enter.self.prevent="handleTabClick(conn.id, conn.status)"
+        @keydown.space.self.prevent="handleTabClick(conn.id, conn.status)"
         @contextmenu.prevent
       >
         <span
@@ -122,7 +127,7 @@ function statusColor(status: string): string {
             <line x1="6" y1="6" x2="18" y2="18" />
           </svg>
         </button>
-      </button>
+      </div>
     </div>
 
     <!-- 新建连接对话框 -->

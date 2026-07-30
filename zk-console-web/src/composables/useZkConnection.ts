@@ -98,8 +98,10 @@ export function useZkConnection() {
 
   /** 移除连接（断开 + 清理树数据） */
   async function disconnect(connId: string): Promise<void> {
+    const treeStore = useZkTreeStore();
+    await treeStore.flushRecent(connId);
     await store.removeConnection(connId);
-    useZkTreeStore().clearTree(connId);
+    treeStore.clearTree(connId);
   }
 
   return {

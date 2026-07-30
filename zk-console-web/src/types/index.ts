@@ -43,6 +43,8 @@ export interface ZkTreeNode {
   childrenTotal?: number;
   /** 分页：当前已加载偏移 */
   childrenOffset?: number;
+  /** 分页：上一页返回的名称游标 */
+  childrenCursor?: string | null;
   /** 分页：是否有更多子节点待加载 */
   hasMoreChildren?: boolean;
 }
@@ -99,6 +101,10 @@ export interface NodeListResponse {
   offset: number;
   /** 每页大小 */
   limit: number;
+  /** 下一页名称游标；无后续数据时为 null */
+  nextCursor?: string | null;
+  /** 是否仍有后续子节点 */
+  hasMore?: boolean;
 }
 
 /** 节点数据响应（解包后） */

@@ -16,10 +16,11 @@ export async function getChildren(
   recursive: boolean = false,
   offset: number = -1,
   limit: number = -1,
+  after?: string | null,
 ): Promise<NodeListResponse> {
   const { data } = await apiClient.get<ApiResponse<NodeListResponse>>(
     `/connections/${connectionId}/nodes`,
-    { params: { path, recursive, offset, limit } },
+    { params: { path, recursive, offset, limit, after: after ?? undefined } },
   );
   return data.data;
 }

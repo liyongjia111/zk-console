@@ -3,6 +3,7 @@ import { ref } from 'vue';
 import { isAxiosError } from 'axios';
 import type { ZkTreeNode, ZkNodeData } from '@/types';
 import * as zkApi from '@/api/zkNode';
+import { useConnectionStore } from '@/stores/connection';
 
 /** 每个连接的树数据 */
 interface ConnectionTreeData {
@@ -21,9 +22,26 @@ export const useZkTreeStore = defineStore('zkTree', () => {
   /** 全局编辑状态：是否有节点处于编辑模式 */
   const isEditing = ref(false);
 
-  /** 最近访问节点列表（按 connectionId 隔离，去重，最近在前，最多 15 条） */
+  /** 最近访问节点列表（按 address+port 稳定键隔离，去重，最近在前） */
   const recentNodesMap = ref<Record<string, { name: string; path: string }[]>>({});
   const MAX_RECENT = 30;
+  const recentKeyByConnectionId = new Map<string, string>();
+
+  /** 同一 ZooKeeper 地址的多个连接共享一个前端持久化键 */
+  function recentStateKey(address: string, port: number): string {
+    return JSON.stringify([address, port]);
+  }
+
+  /** 在连接断开后仍可通过缓存键完成资源清理 */
+  function resolveRecentStateKey(connId: string): string {
+    const connection = useConnectionStore().connections.find((item) => item.id === connId);
+    if (connection) {
+      const key = recentStateKey(connection.address, connection.port);
+      recentKeyByConnectionId.set(connId, key);
+      return key;
+    }
+    return recentKeyByConnectionId.get(connId) ?? `connection:${connId}`;
+  }
 
   /** 触发的创建节点父路径（非 null 时右侧面板显示创建表单） */
   const createParentPath = ref<string | null>(null);
@@ -33,27 +51,29 @@ export const useZkTreeStore = defineStore('zkTree', () => {
 
   /** 记录节点访问 */
   function trackRecent(connId: string, name: string, path: string): void {
-    const list = recentNodesMap.value[connId] || [];
+    const stateKey = resolveRecentStateKey(connId);
+    const list = recentNodesMap.value[stateKey] || [];
     const filtered = list.filter((n) => n.path !== path);
     filtered.unshift({ name, path });
     if (filtered.length > MAX_RECENT) {
       filtered.length = MAX_RECENT;
     }
-    recentNodesMap.value[connId] = filtered;
-    saveRecentToBackend(connId);
+    recentNodesMap.value[stateKey] = filtered;
+    saveRecentToBackend(connId, stateKey);
   }
 
   /** 获取指定连接的最近访问列表 */
   function getRecentNodes(connId: string): { name: string; path: string }[] {
-    return recentNodesMap.value[connId] || [];
+    return recentNodesMap.value[resolveRecentStateKey(connId)] || [];
   }
 
   /** 从后端加载最近访问并合并 */
   async function loadRecentFromBackend(connId: string): Promise<void> {
+    const stateKey = resolveRecentStateKey(connId);
     try {
       const remote = await zkApi.loadRecent(connId);
       if (remote.length > 0) {
-        const existing = recentNodesMap.value[connId] || [];
+        const existing = recentNodesMap.value[stateKey] || [];
         // 合并：远程在前，去重，限 30
         const merged = [...remote];
         for (const item of existing) {
@@ -62,25 +82,61 @@ export const useZkTreeStore = defineStore('zkTree', () => {
           }
         }
         if (merged.length > MAX_RECENT) merged.length = MAX_RECENT;
-        recentNodesMap.value[connId] = merged;
+        recentNodesMap.value[stateKey] = merged;
       }
     } catch {
       // 加载失败忽略
     }
   }
 
-  /** 保存最近访问到后端（防抖 1 秒） */
-  let saveTimer: ReturnType<typeof setTimeout> | null = null;
-  function saveRecentToBackend(connId: string): void {
-    if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(async () => {
-      try {
-        const nodes = recentNodesMap.value[connId] || [];
-        await zkApi.saveRecent(connId, nodes);
-      } catch {
+  /** 保存最近访问到后端（同一地址和端口共享串行队列，并防抖 1 秒） */
+  const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const saveQueues = new Map<string, Promise<void>>();
+
+  /** 同一稳定键的保存请求严格串行，后发快照不会被迟到请求覆盖 */
+  function enqueueRecentSave(
+    connId: string,
+    stateKey: string,
+    nodes: { name: string; path: string }[],
+  ): Promise<void> {
+    const previousSave = saveQueues.get(stateKey) ?? Promise.resolve();
+    const currentSave = previousSave
+      .then(() => zkApi.saveRecent(connId, nodes))
+      .catch(() => {
         // 保存失败忽略
+      });
+    saveQueues.set(stateKey, currentSave);
+    void currentSave.finally(() => {
+      if (saveQueues.get(stateKey) === currentSave) {
+        saveQueues.delete(stateKey);
       }
+    });
+    return currentSave;
+  }
+
+  function saveRecentToBackend(connId: string, stateKey = resolveRecentStateKey(connId)): void {
+    const existingTimer = saveTimers.get(stateKey);
+    if (existingTimer) clearTimeout(existingTimer);
+    const timer = setTimeout(() => {
+      saveTimers.delete(stateKey);
+      const nodes = [...(recentNodesMap.value[stateKey] || [])];
+      void enqueueRecentSave(connId, stateKey, nodes);
     }, 1000);
+    saveTimers.set(stateKey, timer);
+  }
+
+  /** 断开连接前刷新防抖任务，确保后端仍能解析稳定持久化键 */
+  async function flushRecent(connId: string): Promise<void> {
+    const stateKey = resolveRecentStateKey(connId);
+    const timer = saveTimers.get(stateKey);
+    if (timer) {
+      clearTimeout(timer);
+      saveTimers.delete(stateKey);
+      const nodes = [...(recentNodesMap.value[stateKey] || [])];
+      await enqueueRecentSave(connId, stateKey, nodes);
+      return;
+    }
+    await (saveQueues.get(stateKey) ?? Promise.resolve());
   }
 
   /** 获取或创建连接的树数据 */
@@ -124,11 +180,12 @@ export const useZkTreeStore = defineStore('zkTree', () => {
       tree.dataRequestId += 1;
     }
 
-    const recentNodes = recentNodesMap.value[connId] || [];
+    const stateKey = resolveRecentStateKey(connId);
+    const recentNodes = recentNodesMap.value[stateKey] || [];
     const filtered = recentNodes.filter((node) => !isSameOrDescendant(node.path, missingPath));
     if (filtered.length !== recentNodes.length) {
-      recentNodesMap.value[connId] = filtered;
-      saveRecentToBackend(connId);
+      recentNodesMap.value[stateKey] = filtered;
+      saveRecentToBackend(connId, stateKey);
     }
   }
 
@@ -184,7 +241,10 @@ export const useZkTreeStore = defineStore('zkTree', () => {
       // 分页状态
       node.childrenTotal = res.total;
       node.childrenOffset = res.nodes.length;
-      node.hasMoreChildren = res.total > res.nodes.length;
+      node.childrenCursor = res.nextCursor !== undefined
+        ? res.nextCursor
+        : (res.nodes.length > 0 ? res.nodes[res.nodes.length - 1].name : null);
+      node.hasMoreChildren = res.hasMore ?? (res.total > res.nodes.length);
       node.expanded = true;
     } catch (error: unknown) {
       if (isNodeNotFoundError(error)) {
@@ -206,16 +266,32 @@ export const useZkTreeStore = defineStore('zkTree', () => {
     node.loading = true;
     try {
       const offset = node.childrenOffset ?? 0;
-      const res = await zkApi.getChildren(connId, node.path, false, offset, VIRTUAL_PAGE_SIZE);
+      const res = await zkApi.getChildren(
+        connId,
+        node.path,
+        false,
+        offset,
+        VIRTUAL_PAGE_SIZE,
+        node.childrenCursor,
+      );
       const newNodes = res.nodes.map((n) => ({
         ...n,
         expanded: false,
         loading: false,
         children: [],
       }));
-      node.children = [...(node.children || []), ...newNodes];
+      const existingPaths = new Set((node.children || []).map((child) => child.path));
+      node.children = [
+        ...(node.children || []),
+        ...newNodes.filter((child) => !existingPaths.has(child.path)),
+      ];
       node.childrenOffset = offset + res.nodes.length;
-      node.hasMoreChildren = (node.childrenOffset ?? 0) < res.total;
+      node.childrenTotal = res.total;
+      node.childrenCursor = res.nextCursor !== undefined
+        ? res.nextCursor
+        : (res.nodes.length > 0 ? res.nodes[res.nodes.length - 1].name : null);
+      node.hasMoreChildren = res.hasMore
+        ?? ((node.childrenOffset ?? 0) < res.total);
     } catch (error: unknown) {
       if (isNodeNotFoundError(error)) {
         // 终止 expandToPath 中针对旧节点的分页循环
@@ -458,6 +534,20 @@ export const useZkTreeStore = defineStore('zkTree', () => {
   /** 清理指定连接的树数据 */
   function clearTree(connId: string): void {
     delete treeMap.value[connId];
+    const stateKey = recentKeyByConnectionId.get(connId);
+    recentKeyByConnectionId.delete(connId);
+    if (!stateKey) return;
+
+    const stillUsed = useConnectionStore().connections.some(
+      (connection) => recentStateKey(connection.address, connection.port) === stateKey,
+    );
+    if (!stillUsed) {
+      const timer = saveTimers.get(stateKey);
+      if (timer) clearTimeout(timer);
+      saveTimers.delete(stateKey);
+      saveQueues.delete(stateKey);
+      delete recentNodesMap.value[stateKey];
+    }
   }
 
   return {
@@ -466,6 +556,7 @@ export const useZkTreeStore = defineStore('zkTree', () => {
     recentNodesMap,
     getRecentNodes,
     loadRecentFromBackend,
+    flushRecent,
     createParentPath,
     pendingDelete,
     ensureTree,
