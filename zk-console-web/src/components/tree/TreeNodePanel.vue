@@ -24,15 +24,24 @@ const {
 } =
   useZkTree();
 const connStore = useConnectionStore();
+const treeStore = useZkTreeStore();
 
 /** 刷新当前连接（重新连接） */
 const reconnecting = ref(false);
 async function handleReconnect(): Promise<void> {
-  if (!connStore.activeConnId) return;
+  const connectionId = connStore.activeConnId;
+  if (!connectionId) return;
   reconnecting.value = true;
   try {
-    await connStore.reconnect(connStore.activeConnId);
+    await treeStore.flushRecent(connectionId);
+    await connStore.reconnect(connectionId);
+  } catch {
+    // 连接标签会保留为错误或断开状态，允许继续重试。
   } finally {
+    const oldConnection = connStore.connections.find((connection) => connection.id === connectionId);
+    if (!oldConnection || oldConnection.status === 'disconnected') {
+      treeStore.clearTree(connectionId);
+    }
     reconnecting.value = false;
   }
 }

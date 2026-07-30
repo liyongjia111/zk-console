@@ -110,6 +110,16 @@ class ZkHttpIntegrationTest {
             );
             assertEquals("Bravo", search.path("data").get(0).path("name").asText());
 
+            JsonNode metadata = exchange(
+                    HttpMethod.GET,
+                    nodesUrl(connectionId)
+                            .path("/metadata")
+                            .queryParam("path", "/integration-test/Bravo"),
+                    null
+            );
+            assertEquals("Bravo", metadata.path("data").path("name").asText());
+            assertEquals("/integration-test/Bravo", metadata.path("data").path("path").asText());
+
             exchange(
                     HttpMethod.PUT,
                     nodesUrl(connectionId)
@@ -155,6 +165,21 @@ class ZkHttpIntegrationTest {
                     null
             );
         }
+    }
+
+    @Test
+    void API响应应禁止缓存和页面嵌入() {
+        ResponseEntity<JsonNode> response = restTemplate.getForEntity(
+                apiUrl("/connections").build().encode().toUri(),
+                JsonNode.class
+        );
+
+        assertTrue(response.getStatusCode().is2xxSuccessful());
+        assertEquals("no-store, max-age=0", response.getHeaders().getFirst("Cache-Control"));
+        assertEquals("nosniff", response.getHeaders().getFirst("X-Content-Type-Options"));
+        assertEquals("DENY", response.getHeaders().getFirst("X-Frame-Options"));
+        assertTrue(response.getHeaders().getFirst("Content-Security-Policy")
+                .contains("frame-ancestors 'none'"));
     }
 
     private String connect() {

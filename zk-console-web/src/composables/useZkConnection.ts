@@ -99,9 +99,32 @@ export function useZkConnection() {
   /** 移除连接（断开 + 清理树数据） */
   async function disconnect(connId: string): Promise<void> {
     const treeStore = useZkTreeStore();
+    try {
+      await treeStore.flushRecent(connId);
+      await store.removeConnection(connId);
+    } catch {
+      // 保留标签和树状态，允许用户重试，具体错误已由 API 层记录。
+    } finally {
+      if (!store.connections.some((connection) => connection.id === connId)) {
+        treeStore.clearTree(connId);
+      }
+    }
+  }
+
+  /** 重连前刷新最近访问，旧连接释放后清理其树缓存。 */
+  async function reconnect(connId: string): Promise<void> {
+    const treeStore = useZkTreeStore();
     await treeStore.flushRecent(connId);
-    await store.removeConnection(connId);
-    treeStore.clearTree(connId);
+    try {
+      await store.reconnect(connId);
+    } catch {
+      // 新连接失败时 store 会恢复为断开标签。
+    } finally {
+      const oldConnection = store.connections.find((connection) => connection.id === connId);
+      if (!oldConnection || oldConnection.status === 'disconnected') {
+        treeStore.clearTree(connId);
+      }
+    }
   }
 
   return {
@@ -121,6 +144,6 @@ export function useZkConnection() {
     fillFromConfig,
     setActive: store.setActiveConnection,
     disconnect,
-    reconnect: store.reconnect,
+    reconnect,
   };
 }

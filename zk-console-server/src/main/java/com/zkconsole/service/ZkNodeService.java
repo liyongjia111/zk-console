@@ -317,6 +317,24 @@ public class ZkNodeService {
         return results;
     }
 
+    /** 直接读取单个节点的轻量元数据，供大目录下按路径定位使用。 */
+    public ZkNodeVO getNodeMetadata(CuratorFramework curator, String path) throws Exception {
+        validatePath(path);
+        Stat stat = curator.checkExists().forPath(path);
+        if (stat == null) {
+            throw new KeeperException.NoNodeException(path);
+        }
+        String name = "/".equals(path)
+                ? "/"
+                : path.substring(path.lastIndexOf('/') + 1);
+        return ZkNodeVO.builder()
+                .name(name)
+                .path(path)
+                .hasChildren(stat.getNumChildren() > 0)
+                .stat(null)
+                .build();
+    }
+
     /**
      * 获取节点数据
      *

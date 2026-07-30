@@ -8,43 +8,63 @@ let nextId = 1;
 /** WebSocket 连接 */
 let ws: WebSocket | null = null;
 let fallbackTimer: ReturnType<typeof setInterval> | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let fallbackPollInFlight = false;
 
 /** 轮询兜底：WebSocket 不可用时每 5 秒检查状态 */
 function startFallbackPolling(): void {
   if (fallbackTimer) return;
-  fallbackTimer = setInterval(async () => {
+  fallbackTimer = setInterval(() => {
+    if (fallbackPollInFlight) return;
+    fallbackPollInFlight = true;
     const store = useConnectionStore();
     const connectedConns = store.connections.filter(
       (c) => c.status === 'connected' || c.status === 'connecting' || c.status === 'error',
     );
-    for (const conn of connectedConns) {
+    void Promise.all(connectedConns.map(async (conn) => {
       try {
         const health = await connApi.checkHealth(conn.id);
         conn.status = health.alive ? 'connected' : 'error';
       } catch {
-        // 忽略
+        // 单个连接失败不影响其余连接
       }
-    }
+    })).finally(() => {
+      fallbackPollInFlight = false;
+    });
+  }, 5000);
+}
+
+function scheduleWebSocketReconnect(): void {
+  if (reconnectTimer) return;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connectWebSocket();
   }, 5000);
 }
 
 /** 建立 WebSocket 连接并监听状态推送 */
 function connectWebSocket(): void {
-  if (ws && ws.readyState === WebSocket.OPEN) return;
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
 
   const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const url = `${protocol}//${location.host}/ws/status`;
 
   try {
-    ws = new WebSocket(url);
-    ws.onopen = () => {
+    const socket = new WebSocket(url);
+    ws = socket;
+    socket.onopen = () => {
+      if (ws !== socket) return;
       // WebSocket 就绪，停止轮询兜底
       if (fallbackTimer) {
         clearInterval(fallbackTimer);
         fallbackTimer = null;
       }
+      fallbackPollInFlight = false;
     };
-    ws.onmessage = (event) => {
+    socket.onmessage = (event) => {
+      if (ws !== socket) return;
       try {
         const remotes: { connectionId: string; status: string }[] = JSON.parse(event.data);
         const store = useConnectionStore();
@@ -62,7 +82,8 @@ function connectWebSocket(): void {
         // 解析失败忽略
       }
     };
-    ws.onclose = () => {
+    socket.onclose = () => {
+      if (ws !== socket) return;
       ws = null;
       // WebSocket 断开 → 所有连接标记为 error
       const store = useConnectionStore();
@@ -72,14 +93,15 @@ function connectWebSocket(): void {
         }
       }
       startFallbackPolling();
-      setTimeout(connectWebSocket, 5000);
+      scheduleWebSocketReconnect();
     };
-    ws.onerror = () => {
-      ws?.close();
-    };  
+    socket.onerror = () => {
+      socket.close();
+    };
   } catch {
     // WebSocket 不可用，启动轮询兜底
     startFallbackPolling();
+    scheduleWebSocketReconnect();
   }
 }
 
@@ -104,7 +126,8 @@ export const useConnectionStore = defineStore('connection', () => {
 
   /** 添加连接 */
   async function addConnection(address: string, port: number, name?: string,
-                                connectionTimeoutMs?: number, sessionTimeoutMs?: number): Promise<void> {
+                                connectionTimeoutMs?: number, sessionTimeoutMs?: number,
+                                activate: boolean = true): Promise<string> {
     const connName = name ?? `${address}:${port}`;
 
     // 去重：同地址+同名称+非断开状态 → 切换到已有标签
@@ -112,8 +135,10 @@ export const useConnectionStore = defineStore('connection', () => {
       (c) => c.address === address && c.port === port && c.name === connName && c.status !== 'disconnected',
     );
     if (duplicate) {
-      activeConnId.value = duplicate.id;
-      return;
+      if (activate) {
+        activeConnId.value = duplicate.id;
+      }
+      return duplicate.id;
     }
 
     // 清理同地址+同名称的已断开标签
@@ -153,10 +178,10 @@ export const useConnectionStore = defineStore('connection', () => {
       if (idx !== -1) {
         connections.value.splice(idx, 1, newConn);
       }
-      activeConnId.value = newConn.id;
-
-      // 前端主动保存配置到后端，确保文件写入
-      saveCurrentConfig();
+      if (activate) {
+        activeConnId.value = newConn.id;
+      }
+      return newConn.id;
     } catch (err) {
       const idx = connections.value.findIndex((c) => c.id === tempId);
       if (idx !== -1) {
@@ -173,26 +198,22 @@ export const useConnectionStore = defineStore('connection', () => {
     const conn = connections.value.find((c) => c.id === connId);
     if (!conn) return;
 
-    try {
-      await connApi.deleteConnection(connId);
-    } catch {
-      // 即使 API 调用失败也移除本地状态
-    }
+    await connApi.deleteConnection(connId);
 
     connections.value = connections.value.filter((c) => c.id !== connId);
     if (activeConnId.value === connId) {
       activeConnId.value = connections.value[0]?.id ?? null;
     }
     // 断开后更新配置
-    saveCurrentConfig();
+    await saveCurrentConfig();
   }
 
   /** 将当前所有连接保存到后端配置（全部关闭时清空文件） */
-  function saveCurrentConfig(): void {
+  async function saveCurrentConfig(): Promise<void> {
     const configs = connections.value
       .filter((c) => c.status === 'connected' || c.status === 'connecting')
       .map((c) => ({ address: c.address, port: c.port, name: c.name }));
-    connApi.saveConfig(configs).catch(() => {});
+    await connApi.saveConfig(configs);
   }
 
   /** 添加一条已保存但未连接的记录 */
@@ -218,9 +239,21 @@ export const useConnectionStore = defineStore('connection', () => {
   async function reconnect(connId: string): Promise<void> {
     const conn = connections.value.find((c) => c.id === connId);
     if (!conn) return;
-    // 移除旧记录，重新连接
+
+    // 先释放旧 Curator 连接，避免每次重连都遗留后台线程并占用连接槽。
+    await connApi.deleteConnection(connId);
     connections.value = connections.value.filter((c) => c.id !== connId);
-    await addConnection(conn.address, conn.port, conn.name);
+    if (activeConnId.value === connId) {
+      activeConnId.value = null;
+    }
+    try {
+      await addConnection(conn.address, conn.port, conn.name);
+    } catch (error) {
+      // 新连接失败时保留可重试标签；后端配置仍保留上次成功的地址。
+      connections.value.push({ ...conn, status: 'disconnected', connectedAt: null });
+      activeConnId.value = conn.id;
+      throw error;
+    }
   }
   function setActiveConnection(connId: string): void {
     activeConnId.value = connId;

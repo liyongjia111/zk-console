@@ -60,6 +60,16 @@ public class ZkNodeController {
         return ApiResponse.success(result);
     }
 
+    /** 获取单个节点的轻量元数据，避免定位时逐页扫描兄弟节点。 */
+    @GetMapping("/metadata")
+    public ApiResponse<ZkNodeVO> getMetadata(
+            @PathVariable String connectionId,
+            @RequestParam String path) throws Exception {
+
+        CuratorFramework curator = zkConnectionService.getConnection(connectionId);
+        return ApiResponse.success(zkNodeService.getNodeMetadata(curator, path));
+    }
+
     /**
      * 创建节点
      */

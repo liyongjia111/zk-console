@@ -101,12 +101,24 @@ async function connectByUi(page) {
   return body.data.connectionId;
 }
 
-async function reconnectByUi(page) {
+async function reconnectByUi(page, previousConnectionId) {
+  const disconnectPromise = page.waitForResponse(
+    (response) => response.request().method() === 'DELETE'
+      && response.url().includes(`/api/connections/${previousConnectionId}`),
+  );
   const responsePromise = page.waitForResponse(connectionResponse);
   await page.locator('.tree-panel__recent-btn[data-tooltip="刷新连接"]').click();
+  const disconnectResponse = await disconnectPromise;
+  assert(disconnectResponse.ok(), '重连前未成功释放旧连接');
   const response = await responsePromise;
   const body = await response.json();
   assert(response.ok() && body.success, `通过页面重连 ZooKeeper 失败: ${JSON.stringify(body)}`);
+  const activeConnections = await apiRequest(page, 'GET', '/api/connections');
+  assert(
+    activeConnections.data.length === 1
+      && activeConnections.data[0].connectionId === body.data.connectionId,
+    `重连后存在遗留连接: ${JSON.stringify(activeConnections.data)}`,
+  );
   return body.data.connectionId;
 }
 
@@ -185,7 +197,7 @@ async function main() {
       { data: 'AP8B', format: 'base64' },
     );
 
-    connectionId = await reconnectByUi(page);
+    connectionId = await reconnectByUi(page, connectionId);
     const rootName = nodeName(page, '/e2e-root');
     await rootName.waitFor({ state: 'visible', timeout: 15000 });
     const rootRow = await expandNode(page, '/e2e-root');
@@ -202,10 +214,41 @@ async function main() {
     const lowerIndex = visibleNames.indexOf('b');
     assert(lowerIndex >= 0 && visibleNames[lowerIndex + 1] === 'B', '节点排序未保持 b、B 相邻且小写在前');
 
-    await searchAndSelect(page, 'Bravo');
-    await page.locator('.detail-panel__node-path code').filter({ hasText: '/e2e-root/Bravo' })
+    const paginatedLocateRequests = [];
+    const metadataLocateRequests = [];
+    const trackLocateRequests = (request) => {
+      if (request.method() !== 'GET') return;
+      const url = new URL(request.url());
+      if (url.pathname.endsWith('/nodes/metadata')) {
+        metadataLocateRequests.push(url.toString());
+      } else if (url.pathname.endsWith('/nodes') && url.searchParams.has('after')) {
+        paginatedLocateRequests.push(url.toString());
+      }
+    };
+    page.on('request', trackLocateRequests);
+    const metadataResponsePromise = page.waitForResponse(
+      (response) => response.request().method() === 'GET'
+        && response.url().includes('/nodes/metadata'),
+      { timeout: 10000 },
+    );
+    await searchAndSelect(page, 'node-198');
+    await page.locator('.detail-panel__node-path code').filter({ hasText: '/e2e-root/node-198' })
       .waitFor({ state: 'visible' });
+    const metadataResponse = await metadataResponsePromise;
+    assert(metadataResponse.ok(), '单节点元数据接口返回失败');
+    await page.waitForTimeout(200);
+    page.off('request', trackLocateRequests);
+    assert(metadataLocateRequests.length > 0, '搜索定位未使用单节点元数据接口');
+    assert(
+      paginatedLocateRequests.length === 0,
+      `搜索定位仍逐页扫描兄弟节点: ${paginatedLocateRequests.join(', ')}`,
+    );
 
+    const virtualContainer = page.locator('.tree-item__virtual-container').first();
+    await virtualContainer.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    await nodeName(page, '/e2e-root/binary').waitFor({ state: 'visible' });
     await nodeName(page, '/e2e-root/binary').click();
     await page.locator('.detail-panel__format').filter({ hasText: 'base64' })
       .waitFor({ state: 'visible' });
@@ -220,7 +263,6 @@ async function main() {
     await page.waitForTimeout(200);
     await verifyNoVirtualRowOverlap(page);
 
-    const virtualContainer = page.locator('.tree-item__virtual-container').first();
     const nextPagePromise = page.waitForResponse(
       (response) => response.url().includes('/nodes?')
         && response.url().includes('after=')

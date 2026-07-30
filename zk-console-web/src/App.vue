@@ -9,6 +9,7 @@ import NodeDetailPanel from '@/components/editor/NodeDetailPanel.vue';
 
 const connStore = useConnectionStore();
 const treeStore = useZkTreeStore();
+const AUTO_CONNECT_CONCURRENCY = 4;
 
 // ============================================================
 // 分割条拖拽
@@ -69,15 +70,31 @@ onBeforeUnmount(() => {
 onMounted(async () => {
   try {
     const configs = await connApi.loadConfig();
-    // 先建立所有连接，再启动 WebSocket
-    for (const cfg of configs) {
-      try {
-        await connStore.addConnection(cfg.address, cfg.port, cfg.name);
-      } catch (e) {
-        console.warn(`自动连接失败: ${cfg.address}:${cfg.port}`, e);
-        connStore.addSavedConnection(cfg.address, cfg.port, cfg.name);
+    // 使用固定并发恢复连接，避免多个离线地址按超时时间串行阻塞启动。
+    let nextConfigIndex = 0;
+    const workerCount = Math.min(AUTO_CONNECT_CONCURRENCY, configs.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (nextConfigIndex < configs.length) {
+        const cfg = configs[nextConfigIndex++];
+        try {
+          const connectionId = await connStore.addConnection(
+            cfg.address,
+            cfg.port,
+            cfg.name,
+            undefined,
+            undefined,
+            false,
+          );
+          // 首个成功连接立即可用，其余自动连接完成时不反复触发整棵根树加载。
+          if (!connStore.activeConnId && !connectionId.startsWith('temp-')) {
+            connStore.setActiveConnection(connectionId);
+          }
+        } catch (e) {
+          console.warn(`自动连接失败: ${cfg.address}:${cfg.port}`, e);
+          connStore.addSavedConnection(cfg.address, cfg.port, cfg.name);
+        }
       }
-    }
+    }));
   } catch {
     // 加载配置失败则静默跳过
   }
@@ -90,7 +107,8 @@ onMounted(async () => {
 watch(
   () => connStore.activeConnId,
   (newId) => {
-    if (newId) {
+    const connection = connStore.connections.find((item) => item.id === newId);
+    if (newId && connection && connection.status !== 'disconnected') {
       treeStore.loadRootNodes(newId);
       treeStore.loadRecentFromBackend(newId);
     }

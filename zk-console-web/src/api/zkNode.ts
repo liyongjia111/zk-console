@@ -7,6 +7,7 @@ import type {
   SuccessResponse,
   CreateNodeRequest,
   UpdateNodeDataRequest,
+  ZkTreeNode,
 } from '@/types';
 
 /** 获取子节点列表（支持分页） */
@@ -32,6 +33,18 @@ export async function getNodeData(
 ): Promise<NodeDataResponse> {
   const { data } = await apiClient.get<ApiResponse<NodeDataResponse>>(
     `/connections/${connectionId}/nodes/data`,
+    { params: { path } },
+  );
+  return data.data;
+}
+
+/** 获取单个节点的轻量元数据，用于大目录下直接定位。 */
+export async function getNodeMetadata(
+  connectionId: string,
+  path: string,
+): Promise<ZkTreeNode> {
+  const { data } = await apiClient.get<ApiResponse<ZkTreeNode>>(
+    `/connections/${connectionId}/nodes/metadata`,
     { params: { path } },
   );
   return data.data;

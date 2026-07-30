@@ -177,6 +177,73 @@ export const useZkTreeStore = defineStore('zkTree', () => {
     return path === parentPath || path.startsWith(`${parentPath}/`);
   }
 
+  /** 与后端一致：忽略大小写排序，仅大小写不同时小写排在大写前。 */
+  function compareNodeNames(left: string, right: string): number {
+    const leftFolded = left.toLowerCase();
+    const rightFolded = right.toLowerCase();
+    if (leftFolded !== rightFolded) {
+      return leftFolded < rightFolded ? -1 : 1;
+    }
+    if (left === right) return 0;
+    return right < left ? -1 : 1;
+  }
+
+  /** 将直接定位得到的节点插入已排序列表，不改变服务端分页游标。 */
+  function insertResolvedNode(nodes: ZkTreeNode[], node: ZkTreeNode): ZkTreeNode {
+    const existing = nodes.find((item) => item.path === node.path);
+    if (existing) return existing;
+
+    const resolved: ZkTreeNode = {
+      ...node,
+      expanded: false,
+      loading: false,
+      children: [],
+    };
+    let low = 0;
+    let high = nodes.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (compareNodeNames(nodes[middle].name, resolved.name) <= 0) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    nodes.splice(low, 0, resolved);
+    return resolved;
+  }
+
+  /** 线性合并两个有序页，并去掉直接定位节点与后续分页结果的重复项。 */
+  function mergeSortedNodes(existing: ZkTreeNode[], incoming: ZkTreeNode[]): ZkTreeNode[] {
+    const merged: ZkTreeNode[] = [];
+    let left = 0;
+    let right = 0;
+    while (left < existing.length || right < incoming.length) {
+      if (left >= existing.length) {
+        merged.push(incoming[right++]);
+        continue;
+      }
+      if (right >= incoming.length) {
+        merged.push(existing[left++]);
+        continue;
+      }
+      const current = existing[left];
+      const next = incoming[right];
+      if (current.path === next.path) {
+        merged.push(current);
+        left += 1;
+        right += 1;
+      } else if (compareNodeNames(current.name, next.name) <= 0) {
+        merged.push(current);
+        left += 1;
+      } else {
+        merged.push(next);
+        right += 1;
+      }
+    }
+    return merged;
+  }
+
   /** 清理已不存在节点的本地选择和最近访问状态 */
   function clearMissingNodeState(
     connId: string,
@@ -261,16 +328,14 @@ export const useZkTreeStore = defineStore('zkTree', () => {
         tree.rootCursor,
       );
       if (requestId !== tree.rootRequestId) return;
-      const existingPaths = new Set(tree.rootNodes.map((node) => node.path));
       const newNodes = res.nodes
-        .filter((node) => !existingPaths.has(node.path))
         .map((node) => ({
           ...node,
           expanded: false,
           loading: false,
           children: [],
         }));
-      tree.rootNodes = [...tree.rootNodes, ...newNodes];
+      tree.rootNodes = mergeSortedNodes(tree.rootNodes, newNodes);
       tree.rootTotal = res.total;
       tree.rootCursor = res.nextCursor
         ?? (res.nodes.length > 0 ? res.nodes[res.nodes.length - 1].name : tree.rootCursor);
@@ -337,11 +402,7 @@ export const useZkTreeStore = defineStore('zkTree', () => {
         loading: false,
         children: [],
       }));
-      const existingPaths = new Set((node.children || []).map((child) => child.path));
-      node.children = [
-        ...(node.children || []),
-        ...newNodes.filter((child) => !existingPaths.has(child.path)),
-      ];
+      node.children = mergeSortedNodes(node.children || [], newNodes);
       node.childrenOffset = offset + res.nodes.length;
       node.childrenTotal = res.total;
       node.childrenCursor = res.nextCursor !== undefined
@@ -419,53 +480,19 @@ export const useZkTreeStore = defineStore('zkTree', () => {
     for (const part of parts) {
       accumulatedPath += '/' + part;
 
-      // 先找到匹配的子节点
+      // 先查找已加载节点；未命中时直接按路径读取元数据，避免逐页扫描全部前序兄弟节点。
       let found = currentNodes.find((n) => n.path === accumulatedPath);
       if (!found) {
-        // 可能未加载，先加载父节点的 children
-        const parentPath = accumulatedPath.substring(0, accumulatedPath.lastIndexOf('/')) || '/';
-        if (parentPath === '/') {
-          if (tree.rootNodes.length === 0) {
-            await loadRootNodes(connId);
-            currentNodes = tree.rootNodes;
+        try {
+          const metadata = await zkApi.getNodeMetadata(connId, accumulatedPath);
+          found = insertResolvedNode(currentNodes, metadata);
+        } catch (error: unknown) {
+          if (isNodeNotFoundError(error)) {
+            await recoverMissingNode(connId, tree, accumulatedPath);
+            return;
           }
-          while (!found && tree.hasMoreRoot) {
-            const previousCount = tree.rootNodes.length;
-            await loadMoreRootNodes(connId);
-            found = tree.rootNodes.find((candidate) => candidate.path === accumulatedPath);
-            if (tree.rootNodes.length <= previousCount) break;
-          }
-          currentNodes = tree.rootNodes;
-        } else {
-          const parentNode = findNodeByPath(tree.rootNodes, parentPath);
-          if (parentNode) {
-            // 如果父节点有分页且目标可能不在首屏，逐页加载直到找到
-            if (parentNode.hasMoreChildren) {
-              while (parentNode.hasMoreChildren) {
-                const existing = (parentNode.children || []).find((n) => n.path === accumulatedPath);
-                if (existing) { found = existing; break; }
-                const previousOffset = parentNode.childrenOffset ?? 0;
-                await loadMoreChildren(connId, parentNode);
-                // 并发请求尚未完成或服务端未推进分页时退出，避免空转
-                if (parentNode.loading || (parentNode.childrenOffset ?? 0) <= previousOffset) {
-                  break;
-                }
-              }
-            }
-            // 404 恢复会重载整棵树，不得继续操作已被替换的旧节点对象
-            if (findNodeByPath(tree.rootNodes, parentPath) !== parentNode) {
-              return;
-            }
-            if (!found && !parentNode.expanded && !parentNode.loading) {
-              await loadChildren(connId, parentNode);
-            }
-            currentNodes = parentNode.children || [];
-          }
+          throw error;
         }
-        if (!found) {
-          found = currentNodes.find((n) => n.path === accumulatedPath);
-        }
-        if (!found) break; // 路径不存在
       }
 
       // 展开该节点
@@ -475,18 +502,6 @@ export const useZkTreeStore = defineStore('zkTree', () => {
       found.expanded = true;
       currentNodes = found.children || [];
     }
-  }
-
-  /** 在节点树中递归查找指定路径的节点 */
-  function findNodeByPath(nodes: ZkTreeNode[], path: string): ZkTreeNode | null {
-    for (const node of nodes) {
-      if (node.path === path) return node;
-      if (node.children && node.children.length > 0) {
-        const found = findNodeByPath(node.children, path);
-        if (found) return found;
-      }
-    }
-    return null;
   }
 
   /** 获取节点详情路径（面包屑） */

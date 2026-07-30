@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ZkNodeServiceTest {
 
@@ -230,6 +231,21 @@ class ZkNodeServiceTest {
                         IllegalArgumentException.class,
                         () -> service.searchNodes(null, "/", "node", 1, ZkNodeService.MAX_SEARCH_RESULTS + 1)
                 )
+        );
+    }
+
+    @Test
+    void 应通过一次存在性查询直接返回节点元数据() throws Exception {
+        CuratorFramework curator = mockChildrenCurator(Map.of(
+                "/parent/child", List.of("grandchild")
+        ));
+
+        ZkNodeVO result = service.getNodeMetadata(curator, "/parent/child");
+
+        assertAll(
+                () -> assertEquals("child", result.getName()),
+                () -> assertEquals("/parent/child", result.getPath()),
+                () -> assertTrue(result.isHasChildren())
         );
     }
 

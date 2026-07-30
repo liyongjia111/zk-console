@@ -42,6 +42,7 @@ const leftPadding = computed(() => `${props.depth * 16 + 8}px`);
 
 const virtualParentRef = ref<HTMLElement | null>(null);
 const virtualItems = computed(() => props.node.children || []);
+let suppressAutoLoadUntil = 0;
 
 const virtualizer = useVirtualizer(
   computed(() => ({
@@ -63,6 +64,8 @@ function measureVirtualRow(element: Element | ComponentPublicInstance | null): v
 function handleScrollToIndex(event: CustomEvent<number>): void {
   const index = event.detail;
   if (Number.isInteger(index) && index >= 0) {
+    // 定位到直接解析出的节点时，不把程序化滚动误判为用户翻页。
+    suppressAutoLoadUntil = performance.now() + 500;
     virtualizer.value.scrollToIndex(index, { align: 'center' });
   }
 }
@@ -72,6 +75,7 @@ watch(
   () => virtualizer.value.range?.endIndex,
   (endIndex) => {
     if (endIndex == null) return;
+    if (performance.now() < suppressAutoLoadUntil) return;
     const items = virtualItems.value;
     if (endIndex >= items.length - 10 && props.node.hasMoreChildren) {
       loadMoreChildren(props.node);
